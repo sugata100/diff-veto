@@ -2,6 +2,11 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CliArgsError, getHelpText, parseCliArgs } from './args.js';
+import {
+  collectGitDiffs,
+  findPackageJsonDependencyRanges,
+  parseUnifiedDiff,
+} from './diffParser.js';
 import { assertGitRepo, collectGitChanges, GitError, isGitRepo } from './git.js';
 import {
   findMatchingPattern,
@@ -21,6 +26,7 @@ import {
   validatePolicy,
 } from './policy.js';
 import { formatCheckReport, formatError, formatInitReport } from './reporter.js';
+import { redactSecrets, scanDiffs, SCANNER_RULES } from './riskScanner.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -44,14 +50,15 @@ export function getPackageVersion() {
 }
 
 /**
- * Run a full Git repository policy check programmatically.
+ * Run a full Git repository policy and diff risk scan programmatically.
  *
- * @param {{ dir?: string, policyPath?: string | null, cwd?: string }} [options]
+ * @param {{ dir?: string, policyPath?: string | null, cwd?: string, strict?: boolean }} [options]
  */
 export async function checkRepository({
   dir = process.cwd(),
   policyPath = null,
   cwd = process.cwd(),
+  strict = false,
 } = {}) {
   const resolvedDir = path.resolve(cwd, dir);
   const gitChanges = await collectGitChanges(resolvedDir);
@@ -61,7 +68,12 @@ export async function checkRepository({
     policyPath,
     cwd,
   });
-  const evaluation = evaluatePolicy(gitChanges, loaded.policy);
+  const diffs = await collectGitDiffs(gitChanges.repoRoot, { gitChanges });
+  const diffFindings = scanDiffs(diffs, loaded.policy);
+  const evaluation = evaluatePolicy(gitChanges, loaded.policy, {
+    diffFindings,
+    strict,
+  });
 
   return {
     version: getPackageVersion(),
@@ -124,6 +136,7 @@ export async function runCli(argv = process.argv.slice(2), io = {}) {
         dir: targetDir,
         policyPath: parsed.options.policy,
         cwd,
+        strict: Boolean(parsed.options.strict),
       });
       const color = Boolean(stdout.isTTY && !env.NO_COLOR && !parsed.options.json);
       stdout.write(`${formatCheckReport(report, { json: Boolean(parsed.options.json), color })}\n`);
@@ -142,11 +155,13 @@ export {
   assertGitRepo,
   CliArgsError,
   collectGitChanges,
+  collectGitDiffs,
   createDefaultPolicy,
   DEFAULT_POLICY,
   DEFAULT_POLICY_FILENAME,
   evaluatePolicy,
   findMatchingPattern,
+  findPackageJsonDependencyRanges,
   getHelpText,
   GitError,
   globToRegExp,
@@ -157,6 +172,10 @@ export {
   matchGlob,
   normalizePath,
   parseCliArgs,
+  parseUnifiedDiff,
   PolicyError,
+  redactSecrets,
+  scanDiffs,
+  SCANNER_RULES,
   validatePolicy,
 };

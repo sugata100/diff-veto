@@ -13,7 +13,7 @@ export class CliArgsError extends Error {
  * - `diff-veto --help | -h | help`
  * - `diff-veto --version | -v | -V`
  * - `diff-veto init [--dir <path>] [--force]`
- * - `diff-veto check [--dir <path>] [--policy <path>] [--json]`
+ * - `diff-veto check [--dir <path>] [--policy <path>] [--json] [--strict]`
  *
  * @param {string[]} [argv]
  * @returns {{
@@ -24,7 +24,8 @@ export class CliArgsError extends Error {
  *     dir?: string | null,
  *     force?: boolean,
  *     policy?: string | null,
- *     json?: boolean
+ *     json?: boolean,
+ *     strict?: boolean
  *   }
  * }}
  */
@@ -69,7 +70,7 @@ export function parseCliArgs(argv = []) {
   const options =
     command === 'init'
       ? { dir: null, force: false }
-      : { dir: null, policy: null, json: false };
+      : { dir: null, policy: null, json: false, strict: false };
 
   let i = 1;
   while (i < argv.length) {
@@ -127,6 +128,9 @@ export function parseCliArgs(argv = []) {
     } else if (command === 'check' && flag === '--json') {
       assertNoValue();
       options.json = true;
+    } else if (command === 'check' && flag === '--strict') {
+      assertNoValue();
+      options.strict = true;
     } else {
       throw new CliArgsError(`Unknown option for "${command}": ${flag}`);
     }
@@ -164,17 +168,18 @@ export function getHelpText(version, command = 'help') {
       `diff-veto v${version} — evaluate Git changes against diff-veto policy`,
       '',
       'Usage:',
-      '  diff-veto check [--dir <path>] [--policy <path>] [--json]',
+      '  diff-veto check [--dir <path>] [--policy <path>] [--json] [--strict]',
       '',
       'Options:',
       '  --dir <path>     Target Git repository directory (default: current directory)',
       '  --policy <path>  Path to a custom policy JSON file',
       '  --json           Output evaluation result as JSON',
+      '  --strict         Treat MEDIUM risk findings as failures (exit 1)',
       '  -h, --help       Show help',
       '',
       'Exit codes:',
-      '  0  LOW risk (allowed)',
-      '  1  HIGH or BLOCKED risk',
+      '  0  LOW risk (or MEDIUM without --strict)',
+      '  1  HIGH or BLOCKED risk (or MEDIUM with --strict)',
       '  2  Invalid flags, invalid policy JSON/schema, or non-Git directory',
     ].join('\n');
   }
@@ -184,7 +189,7 @@ export function getHelpText(version, command = 'help') {
     '',
     'Usage:',
     '  diff-veto init [--dir <path>] [--force]',
-    '  diff-veto check [--dir <path>] [--policy <path>] [--json]',
+    '  diff-veto check [--dir <path>] [--policy <path>] [--json] [--strict]',
     '  diff-veto --help',
     '  diff-veto --version',
     '',
@@ -197,8 +202,8 @@ export function getHelpText(version, command = 'help') {
     '  -v, --version  Show version number',
     '',
     'Exit codes:',
-    '  0  LOW risk (allowed)',
-    '  1  HIGH or BLOCKED risk',
+    '  0  LOW risk (or MEDIUM without --strict)',
+    '  1  HIGH or BLOCKED risk (or MEDIUM with --strict)',
     '  2  Invalid flags, invalid policy JSON/schema, or non-Git directory',
   ].join('\n');
 }

@@ -10,6 +10,9 @@ const MAX_GIT_BUFFER_BYTES = 50 * 1024 * 1024;
 const BINARY_CHECK_BYTES = 8192;
 const MAX_UNTRACKED_READ_BYTES = 20 * 1024 * 1024;
 
+/** Well-known SHA-1 of Git's empty tree object for unborn HEAD fallbacks. */
+export const EMPTY_TREE_HASH = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
+
 export class GitError extends Error {
   constructor(message, { cause, code } = {}) {
     super(message, cause ? { cause } : undefined);
@@ -117,6 +120,21 @@ export async function assertGitRepo(dir = process.cwd()) {
 export async function isGitRepo(dir = process.cwd()) {
   try {
     await assertGitRepo(dir);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Check whether the repository has at least one commit (`HEAD` resolves).
+ *
+ * @param {string} repoRoot
+ * @returns {Promise<boolean>}
+ */
+export async function hasHeadCommit(repoRoot) {
+  try {
+    await execGit(['rev-parse', '--verify', 'HEAD'], { cwd: repoRoot });
     return true;
   } catch {
     return false;
@@ -331,6 +349,22 @@ async function countUntrackedFileLines(repoRoot, posixRelPath) {
   return { added, binary: false };
 }
 
+async function execStagedNumstat(repoRoot) {
+  const baseArgs = ['diff', '--cached', '--numstat', '-z', '--no-ext-diff', '--no-color'];
+  try {
+    return await execGit(baseArgs, { cwd: repoRoot });
+  } catch (err) {
+    const headExists = await hasHeadCommit(repoRoot);
+    if (!headExists) {
+      return execGit(
+        ['diff', '--cached', EMPTY_TREE_HASH, '--numstat', '-z', '--no-ext-diff', '--no-color'],
+        { cwd: repoRoot },
+      );
+    }
+    throw err;
+  }
+}
+
 /**
  * Collect all staged, unstaged, and untracked changes plus line counts in a Git repository.
  *
@@ -365,8 +399,8 @@ export async function collectGitChanges(dir = process.cwd()) {
 
   const [statusRes, unstagedDiffRes, stagedDiffRes] = await Promise.all([
     execGit(['status', '--porcelain=v1', '-z', '-uall'], { cwd: repoRoot }),
-    execGit(['diff', '--numstat', '-z'], { cwd: repoRoot }),
-    execGit(['diff', '--cached', '--numstat', '-z'], { cwd: repoRoot }),
+    execGit(['diff', '--numstat', '-z', '--no-ext-diff', '--no-color'], { cwd: repoRoot }),
+    execStagedNumstat(repoRoot),
   ]);
 
   const statusEntries = parsePorcelainZ(statusRes.stdout);

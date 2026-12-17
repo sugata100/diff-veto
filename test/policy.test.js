@@ -112,6 +112,8 @@ describe('src/glob.js', () => {
     assert.equal(matchGlob('src/auth/oauth/google.js', '**/auth/**'), true);
     assert.equal(matchGlob('src/author/bio.js', '**/auth/**'), false);
 
+    assert.equal(matchGlob('package.json', '**/package.json'), true);
+    assert.equal(matchGlob('apps/api/package.json', '**/package.json'), true);
     assert.equal(matchGlob('src/index.js', 'src/**/*.js'), true);
     assert.equal(matchGlob('src/a/b/index.js', 'src/**/*.js'), true);
     assert.equal(matchGlob('src/a.js', 'src/?.js'), true);
@@ -122,7 +124,10 @@ describe('src/glob.js', () => {
     assert.equal(matchGlob('src/routes/[id]+(1).js', 'src/routes/[id]+(1).js'), true);
     assert.equal(matchGlob('src/routes/i+(1).js', 'src/routes/[id]+(1).js'), false);
     assert.equal(matchGlob('a/b/c/file.ts', 'a/**/**/file.ts'), true);
-    assert.equal(findMatchingPattern('src/payments/stripe.js', ['package.json', '**/payments/**']), '**/payments/**');
+    assert.equal(
+      findMatchingPattern('src/payments/stripe.js', ['**/package.json', '**/payments/**']),
+      '**/payments/**',
+    );
   });
 });
 
@@ -189,14 +194,22 @@ describe('src/git.js parsers', () => {
 });
 
 describe('src/policy.js unit tests', () => {
-  test('creates exact default policy and validates partial/full schemas', () => {
+  test('creates exact default policy with allow list and monorepo requireApproval patterns', () => {
     const def = createDefaultPolicy();
     assert.deepEqual(def, {
+      allow: [
+        '.env.example',
+        '.env.sample',
+        '.env.template',
+        '**/.env.example',
+        '**/.env.sample',
+        '**/.env.template',
+      ],
       deny: ['.env', '.env.*', '**/.env*', 'migrations/**', '.github/workflows/**'],
       requireApproval: [
-        'package.json',
-        'package-lock.json',
-        'Dockerfile',
+        '**/package.json',
+        '**/package-lock.json',
+        '**/Dockerfile',
         '**/auth/**',
         '**/payments/**',
       ],
@@ -211,6 +224,7 @@ describe('src/policy.js unit tests', () => {
     const partial = validatePolicy({ limits: { maxFilesChanged: 3 } });
     assert.equal(partial.limits.maxFilesChanged, 3);
     assert.equal(partial.limits.maxLinesChanged, 500);
+    assert.deepEqual(partial.allow, def.allow);
     assert.deepEqual(partial.deny, def.deny);
   });
 
@@ -218,6 +232,7 @@ describe('src/policy.js unit tests', () => {
     assert.throws(() => validatePolicy(null), PolicyError);
     assert.throws(() => validatePolicy([]), PolicyError);
     assert.throws(() => validatePolicy({ unknownKey: [] }), PolicyError);
+    assert.throws(() => validatePolicy({ allow: '.env.example' }), PolicyError);
     assert.throws(() => validatePolicy({ deny: '.env' }), PolicyError);
     assert.throws(() => validatePolicy({ deny: [''] }), PolicyError);
     assert.throws(() => validatePolicy({ limits: { maxFilesChanged: -1 } }), PolicyError);
@@ -225,7 +240,7 @@ describe('src/policy.js unit tests', () => {
     assert.throws(() => validatePolicy({ limits: { maxLineChanged: 100 } }), PolicyError);
   });
 
-  test('evaluates LOW, HIGH (requireApproval and limits), BLOCKED (deny), and disabledRules', () => {
+  test('evaluates LOW, MEDIUM, HIGH, BLOCKED, allow overrides, strict mode, and disabledRules', () => {
     const policy = createDefaultPolicy();
 
     const baseChanges = (files, totalsOverrides = {}) => {
@@ -263,6 +278,20 @@ describe('src/policy.js unit tests', () => {
     assert.equal(low.allowed, true);
     assert.equal(low.exitCode, 0);
 
+    const allowedTemplate = evaluatePolicy(
+      baseChanges([{ path: '.env.example', added: 2 }, { path: 'apps/api/.env.sample', added: 2 }]),
+      policy,
+    );
+    assert.equal(allowedTemplate.risk, 'LOW');
+    assert.equal(allowedTemplate.exitCode, 0);
+
+    const monorepoPkg = evaluatePolicy(
+      baseChanges([{ path: 'apps/api/package.json', added: 1 }]),
+      policy,
+    );
+    assert.equal(monorepoPkg.risk, 'HIGH');
+    assert.equal(monorepoPkg.findings[0].pattern, '**/package.json');
+
     const exactLimit = evaluatePolicy(
       baseChanges(
         Array.from({ length: 15 }, (_, idx) => ({ path: `src/f${idx}.js`, added: 20, deleted: 10 })),
@@ -294,6 +323,36 @@ describe('src/policy.js unit tests', () => {
     assert.equal(overDeleted.risk, 'HIGH');
     assert.equal(overDeleted.findings[0].ruleId, 'limit.max-lines-deleted');
 
+    const mediumFinding = [
+      {
+        ruleId: 'shortcut-empty-catch',
+        severity: 'MEDIUM',
+        category: 'diff',
+        file: 'src/util.js',
+        line: 3,
+        pattern: null,
+        message: 'Empty catch block added in diff',
+        snippet: 'catch {}',
+      },
+    ];
+    const mediumNonStrict = evaluatePolicy(
+      baseChanges([{ path: 'src/util.js' }]),
+      policy,
+      { diffFindings: mediumFinding, strict: false },
+    );
+    assert.equal(mediumNonStrict.risk, 'MEDIUM');
+    assert.equal(mediumNonStrict.allowed, true);
+    assert.equal(mediumNonStrict.exitCode, 0);
+
+    const mediumStrict = evaluatePolicy(
+      baseChanges([{ path: 'src/util.js' }]),
+      policy,
+      { diffFindings: mediumFinding, strict: true },
+    );
+    assert.equal(mediumStrict.risk, 'MEDIUM');
+    assert.equal(mediumStrict.allowed, false);
+    assert.equal(mediumStrict.exitCode, 1);
+
     const blockedAndHigh = evaluatePolicy(
       baseChanges([
         { path: 'package.json', added: 1, deleted: 1 },
@@ -316,7 +375,7 @@ describe('src/policy.js unit tests', () => {
 });
 
 describe('src/args.js unit tests', () => {
-  test('parses valid commands and flags', () => {
+  test('parses valid commands and flags including --strict', () => {
     assert.equal(parseCliArgs([]).help, true);
     assert.equal(parseCliArgs(['--help']).help, true);
     assert.equal(parseCliArgs(['--version']).version, true);
@@ -329,12 +388,12 @@ describe('src/args.js unit tests', () => {
     });
 
     assert.deepEqual(
-      parseCliArgs(['check', '--dir=./repo', '--policy', 'custom.json', '--json']),
+      parseCliArgs(['check', '--dir=./repo', '--policy', 'custom.json', '--json', '--strict']),
       {
         command: 'check',
         help: false,
         version: false,
-        options: { dir: './repo', policy: 'custom.json', json: true },
+        options: { dir: './repo', policy: 'custom.json', json: true, strict: true },
       },
     );
   });
@@ -343,10 +402,12 @@ describe('src/args.js unit tests', () => {
     assert.throws(() => parseCliArgs(['bogus']), CliArgsError);
     assert.throws(() => parseCliArgs(['--bogus']), CliArgsError);
     assert.throws(() => parseCliArgs(['init', '--json']), CliArgsError);
+    assert.throws(() => parseCliArgs(['init', '--strict']), CliArgsError);
     assert.throws(() => parseCliArgs(['check', '--force']), CliArgsError);
     assert.throws(() => parseCliArgs(['check', '--dir']), CliArgsError);
     assert.throws(() => parseCliArgs(['check', '--policy=']), CliArgsError);
     assert.throws(() => parseCliArgs(['check', '--json=true']), CliArgsError);
+    assert.throws(() => parseCliArgs(['check', '--strict=true']), CliArgsError);
     assert.throws(() => parseCliArgs(['check', 'extra']), CliArgsError);
   });
 });
@@ -447,7 +508,11 @@ describe('Git repository integration tests', () => {
       assert.equal(report.risk, 'HIGH');
       assert.equal(report.summary.highCount, 2);
       assert.ok(report.findings.some((f) => f.file === 'src/auth/login.js' && f.pattern === '**/auth/**'));
-      assert.ok(report.findings.some((f) => f.file === 'package.backup.json' && f.pattern === 'package.json'));
+      assert.ok(
+        report.findings.some(
+          (f) => f.file === 'package.backup.json' && f.pattern === '**/package.json',
+        ),
+      );
 
       const bigLines = Array.from({ length: 510 }, (_, idx) => `line ${idx + 1}`).join('\n') + '\n';
       await writeFile(path.join(repo, 'src', 'generated.txt'), bigLines, 'utf8');
@@ -537,6 +602,7 @@ describe('Git repository integration tests', () => {
         windowsHide: true,
       });
       assert.match(help.stdout, /diff-veto check/);
+      assert.match(help.stdout, /--strict/);
 
       const checkOk = await execFileAsync(
         process.execPath,

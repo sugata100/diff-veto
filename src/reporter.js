@@ -4,6 +4,7 @@ const ANSI = {
   dim: '\x1b[2m',
   red: '\x1b[31m',
   yellow: '\x1b[33m',
+  cyan: '\x1b[36m',
   green: '\x1b[32m',
 };
 
@@ -14,12 +15,19 @@ function paint(text, code, enabled) {
   return `${code}${text}${ANSI.reset}`;
 }
 
-function formatRiskBadge(risk, color) {
+function formatRiskBadge(risk, color, strict) {
   if (risk === 'BLOCKED') {
     return paint('BLOCKED (DENIED)', ANSI.red, color);
   }
   if (risk === 'HIGH') {
     return paint('HIGH (APPROVAL REQUIRED)', ANSI.yellow, color);
+  }
+  if (risk === 'MEDIUM') {
+    return paint(
+      strict ? 'MEDIUM (STRICT FAILURE)' : 'MEDIUM (WARNING)',
+      ANSI.cyan,
+      color,
+    );
   }
   return paint('LOW (ALLOW)', ANSI.green, color);
 }
@@ -28,7 +36,20 @@ function formatSeverityTag(severity, color) {
   if (severity === 'BLOCKED') {
     return paint('[BLOCKED]', ANSI.red, color);
   }
-  return paint('[HIGH]   ', ANSI.yellow, color);
+  if (severity === 'HIGH') {
+    return paint('[HIGH]   ', ANSI.yellow, color);
+  }
+  return paint('[MEDIUM] ', ANSI.cyan, color);
+}
+
+function formatFindingLocation(finding) {
+  if (finding.file && typeof finding.line === 'number') {
+    return `${finding.file}:${finding.line}`;
+  }
+  if (finding.file) {
+    return finding.file;
+  }
+  return 'limits';
 }
 
 /**
@@ -54,7 +75,7 @@ export function formatCheckReport(report, { json = false, color = false } = {}) 
       : 'Policy:     built-in defaults (run "diff-veto init" to customize)',
   );
   lines.push('');
-  lines.push(`Status:  ${formatRiskBadge(report.risk, color)}`);
+  lines.push(`Status:  ${formatRiskBadge(report.risk, color, Boolean(report.strict))}`);
   lines.push(
     `Changes: ${summary.filesChanged} file${summary.filesChanged === 1 ? '' : 's'} ` +
       `(+${summary.linesAdded} / -${summary.linesDeleted}, ${summary.linesChanged} total lines) ` +
@@ -72,13 +93,16 @@ export function formatCheckReport(report, { json = false, color = false } = {}) 
 
   for (const finding of report.findings) {
     const tag = formatSeverityTag(finding.severity, color);
-    const target = finding.file ? finding.file : 'limits';
+    const location = formatFindingLocation(finding);
     const meta = finding.pattern
       ? `(${finding.ruleId}: "${finding.pattern}")`
       : `(${finding.ruleId})`;
 
-    lines.push(`  ${tag} ${target} ${paint(meta, ANSI.dim, color)}`);
+    lines.push(`  ${tag} ${location} ${paint(meta, ANSI.dim, color)}`);
     lines.push(`            ${finding.message}`);
+    if (finding.snippet) {
+      lines.push(`            ${paint(`> ${finding.snippet}`, ANSI.dim, color)}`);
+    }
   }
 
   return lines.join('\n');

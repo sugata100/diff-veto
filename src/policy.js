@@ -5,6 +5,14 @@ import { findMatchingPattern } from './glob.js';
 export const DEFAULT_POLICY_FILENAME = 'diff-veto.json';
 
 export const DEFAULT_POLICY = Object.freeze({
+  allow: Object.freeze([
+    '.env.example',
+    '.env.sample',
+    '.env.template',
+    '**/.env.example',
+    '**/.env.sample',
+    '**/.env.template',
+  ]),
   deny: Object.freeze([
     '.env',
     '.env.*',
@@ -13,9 +21,9 @@ export const DEFAULT_POLICY = Object.freeze({
     '.github/workflows/**',
   ]),
   requireApproval: Object.freeze([
-    'package.json',
-    'package-lock.json',
-    'Dockerfile',
+    '**/package.json',
+    '**/package-lock.json',
+    '**/Dockerfile',
     '**/auth/**',
     '**/payments/**',
   ]),
@@ -28,6 +36,7 @@ export const DEFAULT_POLICY = Object.freeze({
 });
 
 const ALLOWED_TOP_LEVEL_KEYS = new Set([
+  'allow',
   'deny',
   'requireApproval',
   'limits',
@@ -52,6 +61,7 @@ export class PolicyError extends Error {
  * Return a fresh mutable deep copy of the default policy object.
  *
  * @returns {{
+ *   allow: string[],
  *   deny: string[],
  *   requireApproval: string[],
  *   limits: { maxFilesChanged: number, maxLinesChanged: number, maxLinesDeleted: number },
@@ -60,6 +70,7 @@ export class PolicyError extends Error {
  */
 export function createDefaultPolicy() {
   return {
+    allow: [...DEFAULT_POLICY.allow],
     deny: [...DEFAULT_POLICY.deny],
     requireApproval: [...DEFAULT_POLICY.requireApproval],
     limits: {
@@ -132,6 +143,7 @@ function validateLimits(rawLimits) {
  *
  * @param {unknown} raw
  * @returns {{
+ *   allow: string[],
  *   deny: string[],
  *   requireApproval: string[],
  *   limits: { maxFilesChanged: number, maxLinesChanged: number, maxLinesDeleted: number },
@@ -156,6 +168,8 @@ export function validatePolicy(raw) {
   const defaults = createDefaultPolicy();
 
   return {
+    allow:
+      raw.allow === undefined ? defaults.allow : validateStringArray(raw.allow, 'allow'),
     deny:
       raw.deny === undefined ? defaults.deny : validateStringArray(raw.deny, 'deny'),
     requireApproval:
@@ -202,10 +216,6 @@ async function readAndParsePolicyFile(filePath) {
 
 /**
  * Load and validate `diff-veto.json`.
- *
- * - If `policyPath` is explicitly provided, it must exist and be valid.
- * - Otherwise, searches `<dir>/diff-veto.json` then `<repoRoot>/diff-veto.json`,
- *   falling back to built-in defaults if neither file exists.
  *
  * @param {{ repoRoot: string, dir?: string, policyPath?: string | null, cwd?: string }} options
  * @returns {Promise<{
@@ -351,33 +361,22 @@ export async function initPolicy(targetDir = process.cwd(), { force = false } = 
 }
 
 /**
- * Evaluate collected Git changes against a validated policy.
+ * Evaluate collected Git changes and optional diff-scanner findings against a policy.
  *
- * @param {{
- *   repoRoot: string,
- *   files: Array<{
- *     path: string,
- *     origPath: string | null,
- *     staged: boolean,
- *     unstaged: boolean,
- *     untracked: boolean,
- *     added: number,
- *     deleted: number,
- *     binary: boolean
- *   }>,
- *   totals: {
- *     filesChanged: number,
- *     stagedFiles: number,
- *     unstagedFiles: number,
- *     untrackedFiles: number,
- *     linesAdded: number,
- *     linesDeleted: number,
- *     linesChanged: number
- *   }
- * }} gitChanges
+ * Risk tiers: `LOW`, `MEDIUM`, `HIGH`, `BLOCKED`.
+ * - `LOW`: exits `0`
+ * - `MEDIUM`: exits `0` (or `1` when `strict` is `true`)
+ * - `HIGH` / `BLOCKED`: exits `1`
+ *
+ * @param {object} gitChanges
  * @param {ReturnType<typeof createDefaultPolicy>} rawPolicy
+ * @param {{ diffFindings?: object[], strict?: boolean }} [options]
  */
-export function evaluatePolicy(gitChanges, rawPolicy) {
+export function evaluatePolicy(
+  gitChanges,
+  rawPolicy,
+  { diffFindings = [], strict = false } = {},
+) {
   const policy = validatePolicy(rawPolicy);
   const disabled = new Set(policy.disabledRules);
   const findings = [];
@@ -389,6 +388,9 @@ export function evaluatePolicy(gitChanges, rawPolicy) {
       let matchedPattern = null;
       let matchedPath = null;
       for (const candidate of candidatePaths) {
+        if (findMatchingPattern(candidate, policy.allow) !== null) {
+          continue;
+        }
         const pattern = findMatchingPattern(candidate, policy.deny);
         if (pattern !== null) {
           matchedPattern = pattern;
@@ -403,6 +405,7 @@ export function evaluatePolicy(gitChanges, rawPolicy) {
           severity: 'BLOCKED',
           category: 'path',
           file: file.path,
+          line: null,
           pattern: matchedPattern,
           message:
             matchedPath === file.path
@@ -435,6 +438,7 @@ export function evaluatePolicy(gitChanges, rawPolicy) {
           severity: 'HIGH',
           category: 'path',
           file: file.path,
+          line: null,
           pattern: matchedPattern,
           message:
             matchedPath === file.path
@@ -461,6 +465,7 @@ export function evaluatePolicy(gitChanges, rawPolicy) {
       severity: 'HIGH',
       category: 'limit',
       file: null,
+      line: null,
       pattern: null,
       message: `Changed files (${totals.filesChanged}) exceeds maxFilesChanged limit (${limits.maxFilesChanged})`,
       details: {
@@ -480,6 +485,7 @@ export function evaluatePolicy(gitChanges, rawPolicy) {
       severity: 'HIGH',
       category: 'limit',
       file: null,
+      line: null,
       pattern: null,
       message: `Total lines changed (${totals.linesChanged}) exceeds maxLinesChanged limit (${limits.maxLinesChanged})`,
       details: {
@@ -499,6 +505,7 @@ export function evaluatePolicy(gitChanges, rawPolicy) {
       severity: 'HIGH',
       category: 'limit',
       file: null,
+      line: null,
       pattern: null,
       message: `Total lines deleted (${totals.linesDeleted}) exceeds maxLinesDeleted limit (${limits.maxLinesDeleted})`,
       details: {
@@ -509,24 +516,43 @@ export function evaluatePolicy(gitChanges, rawPolicy) {
     });
   }
 
+  for (const diffFinding of diffFindings) {
+    if (!disabled.has(diffFinding.ruleId)) {
+      findings.push(diffFinding);
+    }
+  }
+
   let blockedCount = 0;
   let highCount = 0;
+  let mediumCount = 0;
   for (const finding of findings) {
     if (finding.severity === 'BLOCKED') {
       blockedCount += 1;
     } else if (finding.severity === 'HIGH') {
       highCount += 1;
+    } else if (finding.severity === 'MEDIUM') {
+      mediumCount += 1;
     }
   }
 
-  const risk = blockedCount > 0 ? 'BLOCKED' : highCount > 0 ? 'HIGH' : 'LOW';
-  const allowed = risk === 'LOW';
+  const risk =
+    blockedCount > 0
+      ? 'BLOCKED'
+      : highCount > 0
+        ? 'HIGH'
+        : mediumCount > 0
+          ? 'MEDIUM'
+          : 'LOW';
+
+  const isStrict = Boolean(strict);
+  const allowed = risk === 'LOW' || (risk === 'MEDIUM' && !isStrict);
   const exitCode = allowed ? 0 : 1;
 
   return {
     risk,
     allowed,
     exitCode,
+    strict: isStrict,
     summary: {
       filesChanged: totals.filesChanged,
       stagedFiles: totals.stagedFiles,
@@ -537,6 +563,7 @@ export function evaluatePolicy(gitChanges, rawPolicy) {
       linesChanged: totals.linesChanged,
       blockedCount,
       highCount,
+      mediumCount,
       totalFindings: findings.length,
     },
     findings,
