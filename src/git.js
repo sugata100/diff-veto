@@ -21,21 +21,29 @@ export class GitError extends Error {
   }
 }
 
+function isInternalDiffVetoPath(posixPath) {
+  return posixPath === '.diff-veto' || posixPath.startsWith('.diff-veto/');
+}
+
 /**
  * Safely execute the local `git` CLI using `execFile` (never shell interpolation).
  *
  * @param {string[]} args
- * @param {{ cwd?: string }} [options]
+ * @param {{ cwd?: string, env?: NodeJS.ProcessEnv }} [options]
  * @returns {Promise<{ stdout: string, stderr: string }>}
  */
-export async function execGit(args, { cwd = process.cwd() } = {}) {
+export async function execGit(args, { cwd = process.cwd(), env = undefined } = {}) {
   try {
-    const result = await execFileAsync('git', args, {
+    const execOptions = {
       cwd,
       encoding: 'utf8',
       maxBuffer: MAX_GIT_BUFFER_BYTES,
       windowsHide: true,
-    });
+    };
+    if (env) {
+      execOptions.env = env;
+    }
+    const result = await execFileAsync('git', args, execOptions);
     return {
       stdout: result.stdout ?? '',
       stderr: result.stderr ?? '',
@@ -144,38 +152,20 @@ export async function hasHeadCommit(repoRoot) {
 /**
  * Parse output from `git status --porcelain=v1 -z`.
  *
- * In `-z` format:
- * - Normal entries: `XY <path>\0`
- * - Rename/Copy entries (X or Y is `R` or `C`): `XY <newPath>\0<origPath>\0`
- *
  * @param {string} output
- * @returns {Array<{
- *   path: string,
- *   origPath: string | null,
- *   indexStatus: string,
- *   worktreeStatus: string,
- *   staged: boolean,
- *   unstaged: boolean,
- *   untracked: boolean
- * }>}
  */
 export function parsePorcelainZ(output) {
   if (!output) {
     return [];
   }
 
-  const parts = output.split('\0');
+  const parts = output.split('\u0000');
   const entries = [];
   let i = 0;
 
   while (i < parts.length) {
     const record = parts[i];
-    if (!record) {
-      i += 1;
-      continue;
-    }
-
-    if (record.length < 4) {
+    if (!record || record.length < 4) {
       i += 1;
       continue;
     }
@@ -227,26 +217,14 @@ export function parsePorcelainZ(output) {
 /**
  * Parse output from `git diff --numstat -z` (and `--cached`).
  *
- * In `-z` format:
- * - Normal entries: `<added>\t<deleted>\t<path>\0`
- * - Rename/Copy entries: `<added>\t<deleted>\t\0<origPath>\0<newPath>\0`
- * - Binary entries use `-` for `<added>` and `<deleted>`.
- *
  * @param {string} output
- * @returns {Array<{
- *   path: string,
- *   origPath: string | null,
- *   added: number,
- *   deleted: number,
- *   binary: boolean
- * }>}
  */
 export function parseNumstatZ(output) {
   if (!output) {
     return [];
   }
 
-  const parts = output.split('\0');
+  const parts = output.split('\u0000');
   const entries = [];
   let i = 0;
 
@@ -300,13 +278,6 @@ export function parseNumstatZ(output) {
   return entries;
 }
 
-/**
- * Count text lines in an untracked file on disk (skipping binary/non-regular files).
- *
- * @param {string} repoRoot
- * @param {string} posixRelPath
- * @returns {Promise<{ added: number, binary: boolean }>}
- */
 async function countUntrackedFileLines(repoRoot, posixRelPath) {
   const nativeRelPath = posixRelPath.split('/').join(path.sep);
   const absPath = path.join(repoRoot, nativeRelPath);
@@ -318,11 +289,7 @@ async function countUntrackedFileLines(repoRoot, posixRelPath) {
     return { added: 0, binary: false };
   }
 
-  if (!fileStat.isFile()) {
-    return { added: 0, binary: false };
-  }
-
-  if (fileStat.size === 0) {
+  if (!fileStat.isFile() || fileStat.size === 0) {
     return { added: 0, binary: false };
   }
 
@@ -367,32 +334,9 @@ async function execStagedNumstat(repoRoot) {
 
 /**
  * Collect all staged, unstaged, and untracked changes plus line counts in a Git repository.
+ * Excludes internal `.diff-veto/` state files.
  *
  * @param {string} [dir]
- * @returns {Promise<{
- *   repoRoot: string,
- *   files: Array<{
- *     path: string,
- *     origPath: string | null,
- *     indexStatus: string,
- *     worktreeStatus: string,
- *     staged: boolean,
- *     unstaged: boolean,
- *     untracked: boolean,
- *     added: number,
- *     deleted: number,
- *     binary: boolean
- *   }>,
- *   totals: {
- *     filesChanged: number,
- *     stagedFiles: number,
- *     unstagedFiles: number,
- *     untrackedFiles: number,
- *     linesAdded: number,
- *     linesDeleted: number,
- *     linesChanged: number
- *   }
- * }>}
  */
 export async function collectGitChanges(dir = process.cwd()) {
   const { repoRoot } = await assertGitRepo(dir);
@@ -403,9 +347,15 @@ export async function collectGitChanges(dir = process.cwd()) {
     execStagedNumstat(repoRoot),
   ]);
 
-  const statusEntries = parsePorcelainZ(statusRes.stdout);
-  const unstagedStats = parseNumstatZ(unstagedDiffRes.stdout);
-  const stagedStats = parseNumstatZ(stagedDiffRes.stdout);
+  const statusEntries = parsePorcelainZ(statusRes.stdout).filter(
+    (entry) => !isInternalDiffVetoPath(entry.path),
+  );
+  const unstagedStats = parseNumstatZ(unstagedDiffRes.stdout).filter(
+    (entry) => !isInternalDiffVetoPath(entry.path),
+  );
+  const stagedStats = parseNumstatZ(stagedDiffRes.stdout).filter(
+    (entry) => !isInternalDiffVetoPath(entry.path),
+  );
 
   const fileMap = new Map();
 

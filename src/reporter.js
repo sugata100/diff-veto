@@ -1,3 +1,5 @@
+import { redactSecrets } from './riskScanner.js';
+
 const ANSI = {
   reset: '\x1b[0m',
   bold: '\x1b[1m',
@@ -52,13 +54,6 @@ function formatFindingLocation(finding) {
   return 'limits';
 }
 
-/**
- * Format a `diff-veto check` report for stdout.
- *
- * @param {object} report
- * @param {{ json?: boolean, color?: boolean }} [options]
- * @returns {string}
- */
 export function formatCheckReport(report, { json = false, color = false } = {}) {
   if (json) {
     return JSON.stringify(report, null, 2);
@@ -99,22 +94,15 @@ export function formatCheckReport(report, { json = false, color = false } = {}) 
       : `(${finding.ruleId})`;
 
     lines.push(`  ${tag} ${location} ${paint(meta, ANSI.dim, color)}`);
-    lines.push(`            ${finding.message}`);
+    lines.push(`            ${redactSecrets(finding.message || '')}`);
     if (finding.snippet) {
-      lines.push(`            ${paint(`> ${finding.snippet}`, ANSI.dim, color)}`);
+      lines.push(`            ${paint(`> ${redactSecrets(finding.snippet)}`, ANSI.dim, color)}`);
     }
   }
 
   return lines.join('\n');
 }
 
-/**
- * Format the outcome of an interactive approval prompt.
- *
- * @param {{ approved: boolean, note: string, overridden: boolean }} result
- * @param {{ color?: boolean }} [options]
- * @returns {string}
- */
 export function formatApprovalOutcome(result, { color = false } = {}) {
   const lines = [];
   if (result.approved) {
@@ -123,7 +111,7 @@ export function formatApprovalOutcome(result, { color = false } = {}) {
       : 'High-risk changes approved.';
     lines.push(paint(headline, ANSI.green, color));
     if (result.note) {
-      lines.push(`Approval note: ${result.note}`);
+      lines.push(`Approval note: ${redactSecrets(result.note)}`);
     }
   } else {
     lines.push(paint('Changes not approved.', ANSI.red, color));
@@ -131,23 +119,15 @@ export function formatApprovalOutcome(result, { color = false } = {}) {
   return lines.join('\n');
 }
 
-/**
- * Format a `diff-veto init` result for stdout.
- *
- * @param {{ policyPath: string, overwritten: boolean }} result
- * @returns {string}
- */
 export function formatInitReport(result) {
   const action = result.overwritten ? 'Overwrote' : 'Created';
-  return `${action} policy file: ${result.policyPath}`;
+  const lines = [`${action} policy file: ${result.policyPath}`];
+  if (result.gitignoreUpdated) {
+    lines.push('Added .diff-veto/ to .gitignore');
+  }
+  return lines.join('\n');
 }
 
-/**
- * Format a `diff-veto install-hook` result for stdout.
- *
- * @param {{ hookPath: string, backupPath: string | null }} result
- * @returns {string}
- */
 export function formatInstallHookReport(result) {
   const lines = [];
   if (result.backupPath) {
@@ -157,13 +137,100 @@ export function formatInstallHookReport(result) {
   return lines.join('\n');
 }
 
-/**
- * Format an error message for stderr.
- *
- * @param {unknown} err
- * @returns {string}
- */
+export function formatCheckpointReport(result) {
+  const lines = [
+    `Created checkpoint: ${result.checkpointId}`,
+    `Ref:                ${result.ref}`,
+  ];
+  if (result.agent) {
+    lines.push(`Agent:              ${redactSecrets(result.agent)}`);
+  }
+  if (result.reason) {
+    lines.push(`Reason:             ${redactSecrets(result.reason)}`);
+  }
+  lines.push(`Rollback command:   diff-veto rollback ${result.checkpointId}`);
+  return lines.join('\n');
+}
+
+export function formatRollbackReport(result) {
+  if (result.mode === 'file') {
+    if (result.fileAction === 'restored') {
+      return `Restored file "${result.file}" from checkpoint ${result.checkpointId}`;
+    }
+    return `Removed post-checkpoint file "${result.file}" (not present in ${result.checkpointId})`;
+  }
+
+  return [
+    `Rolled back repository to checkpoint: ${result.checkpointId}`,
+    `Restored files: ${result.restoredFiles.length}`,
+    `Removed files:  ${result.removedFiles.length}`,
+  ].join('\n');
+}
+
+export function formatExplainReport(entry, { json = false, color = false } = {}) {
+  if (json) {
+    return JSON.stringify(entry, null, 2);
+  }
+
+  if (!entry) {
+    return 'No audit entries found in .diff-veto/audit.jsonl.';
+  }
+
+  const lines = [
+    paint('diff-veto audit timeline', ANSI.bold, color),
+    `ID:         ${entry.id}`,
+    `Timestamp:  ${entry.timestamp}`,
+    `Action:     ${entry.action}`,
+    `Agent:      ${entry.agent ? redactSecrets(entry.agent) : 'none'}`,
+    `Reason:     ${entry.reason ? redactSecrets(entry.reason) : 'none'}`,
+  ];
+
+  if (entry.tier) {
+    lines.push(`Tier:       ${entry.tier}`);
+  }
+  if (entry.decision) {
+    lines.push(`Decision:   ${entry.decision}`);
+  }
+  if (entry.approvalNote) {
+    lines.push(`Note:       ${redactSecrets(entry.approvalNote)}`);
+  }
+  if (entry.checkpointId) {
+    lines.push(`Checkpoint: ${entry.checkpointId}`);
+    lines.push(`Rollback:   diff-veto rollback ${entry.checkpointId}`);
+  }
+
+  const files = Array.isArray(entry.files) ? entry.files : [];
+  lines.push('');
+  if (files.length === 0) {
+    lines.push('Files touched: none');
+  } else {
+    lines.push(paint(`Files touched (${files.length}):`, ANSI.bold, color));
+    for (const file of files) {
+      lines.push(`  - ${redactSecrets(file)}`);
+    }
+  }
+
+  const findings = Array.isArray(entry.findings) ? entry.findings : [];
+  lines.push('');
+  if (findings.length === 0) {
+    lines.push('Findings: none');
+  } else {
+    lines.push(paint(`Findings (${findings.length}):`, ANSI.bold, color));
+    for (const finding of findings) {
+      const tag = formatSeverityTag(finding.severity || 'MEDIUM', color);
+      const location = formatFindingLocation(finding);
+      lines.push(`  ${tag} ${location} (${finding.ruleId})`);
+      lines.push(`            ${redactSecrets(finding.message || '')}`);
+      if (finding.snippet) {
+        lines.push(`            ${paint(`> ${redactSecrets(finding.snippet)}`, ANSI.dim, color)}`);
+      }
+    }
+  }
+
+  return lines.join('\n');
+}
+
 export function formatError(err) {
   const message = err instanceof Error ? err.message : String(err);
-  return `Error: ${message}`;
+  return `Error: ${redactSecrets(message)}`;
 }

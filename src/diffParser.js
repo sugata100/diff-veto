@@ -13,6 +13,10 @@ const BINARY_CHECK_BYTES = 8192;
 const MAX_UNTRACKED_DIFF_BYTES = 20 * 1024 * 1024;
 const HUNK_HEADER_RE = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
 
+function isInternalDiffVetoPath(posixPath) {
+  return posixPath === '.diff-veto' || posixPath.startsWith('.diff-veto/');
+}
+
 function stripTrailingCR(line) {
   return line.endsWith('\r') ? line.slice(0, -1) : line;
 }
@@ -63,13 +67,6 @@ function isPackageJsonPath(posixPath) {
   return normalized === 'package.json' || normalized.endsWith('/package.json');
 }
 
-/**
- * Find 1-based inclusive line ranges for top-level `"dependencies"` and
- * `"devDependencies"` JSON objects inside a `package.json` string.
- *
- * @param {string} content
- * @returns {Array<{ section: 'dependencies' | 'devDependencies', startLine: number, endLine: number }>}
- */
 export function findPackageJsonDependencyRanges(content) {
   if (typeof content !== 'string' || content.length === 0) {
     return [];
@@ -169,17 +166,6 @@ export function findPackageJsonDependencyRanges(content) {
   return ranges;
 }
 
-/**
- * Parse unified diff text produced by `git diff -U0 --no-ext-diff --no-color`.
- * Skips binary files safely and tracks exact 1-based line numbers for added and removed lines.
- *
- * @param {string} diffText
- * @returns {Array<{
- *   file: string,
- *   added: Array<{ line: number, text: string, dependencySection?: string | null }>,
- *   removed: Array<{ line: number, text: string }>
- * }>}
- */
 export function parseUnifiedDiff(diffText) {
   if (!diffText) {
     return [];
@@ -306,13 +292,6 @@ export function parseUnifiedDiff(diffText) {
   return results;
 }
 
-/**
- * Read a newly created untracked file into a parsed diff entry.
- * Returns `null` for binary, empty, non-regular, or unreadable files.
- *
- * @param {string} repoRoot
- * @param {string} posixRelPath
- */
 async function readUntrackedFileDiff(repoRoot, posixRelPath) {
   const nativeRelPath = posixRelPath.split('/').join(path.sep);
   const absPath = path.join(repoRoot, nativeRelPath);
@@ -441,6 +420,9 @@ function mergeFileDiffEntries(lists) {
 
   for (const list of lists) {
     for (const entry of list) {
+      if (isInternalDiffVetoPath(entry.file)) {
+        continue;
+      }
       let target = byFile.get(entry.file);
       if (!target) {
         target = {
@@ -454,7 +436,7 @@ function mergeFileDiffEntries(lists) {
       }
 
       for (const item of entry.added) {
-        const key = `${item.line}\0${item.text}`;
+        const key = `${item.line}\u0000${item.text}`;
         if (!target._addedKeys.has(key)) {
           target._addedKeys.add(key);
           const copy = { line: item.line, text: item.text };
@@ -466,7 +448,7 @@ function mergeFileDiffEntries(lists) {
       }
 
       for (const item of entry.removed) {
-        const key = `${item.line}\0${item.text}`;
+        const key = `${item.line}\u0000${item.text}`;
         if (!target._removedKeys.has(key)) {
           target._removedKeys.add(key);
           target.removed.push({ line: item.line, text: item.text });
@@ -484,18 +466,6 @@ function mergeFileDiffEntries(lists) {
     .sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : 0));
 }
 
-/**
- * Collect parsed diffs for staged changes, unstaged changes, and newly created
- * untracked text files in a Git repository.
- *
- * @param {string} [dir]
- * @param {{ gitChanges?: { repoRoot: string, files: Array<{ path: string, untracked: boolean }> } }} [options]
- * @returns {Promise<Array<{
- *   file: string,
- *   added: Array<{ line: number, text: string, dependencySection?: string }>,
- *   removed: Array<{ line: number, text: string }>
- * }>>}
- */
 export async function collectGitDiffs(dir = process.cwd(), { gitChanges = null } = {}) {
   const repoRoot = gitChanges?.repoRoot || (await assertGitRepo(dir)).repoRoot;
 
@@ -515,16 +485,24 @@ export async function collectGitDiffs(dir = process.cwd(), { gitChanges = null }
     ),
     execStagedUnifiedDiff(repoRoot),
     gitChanges
-      ? Promise.resolve(gitChanges.files.filter((f) => f.untracked).map((f) => f.path))
+      ? Promise.resolve(
+          gitChanges.files
+            .filter((f) => f.untracked && !isInternalDiffVetoPath(f.path))
+            .map((f) => f.path),
+        )
       : execGit(['status', '--porcelain=v1', '-z', '-uall'], { cwd: repoRoot }).then((res) =>
           parsePorcelainZ(res.stdout)
-            .filter((entry) => entry.untracked)
+            .filter((entry) => entry.untracked && !isInternalDiffVetoPath(entry.path))
             .map((entry) => entry.path),
         ),
   ]);
 
-  const unstagedDiffs = parseUnifiedDiff(unstagedRes.stdout);
-  const stagedDiffs = parseUnifiedDiff(stagedRes.stdout);
+  const unstagedDiffs = parseUnifiedDiff(unstagedRes.stdout).filter(
+    (entry) => !isInternalDiffVetoPath(entry.file),
+  );
+  const stagedDiffs = parseUnifiedDiff(stagedRes.stdout).filter(
+    (entry) => !isInternalDiffVetoPath(entry.file),
+  );
 
   for (const entry of unstagedDiffs) {
     if (isPackageJsonPath(entry.file) && entry.added.length > 0) {

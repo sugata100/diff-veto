@@ -1,5 +1,6 @@
 import { chmod, mkdir, readFile, realpath, rename, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { appendAuditEntry, getLatestCheckpointId } from './audit.js';
 import { findPackageJsonDependencyRanges } from './diffParser.js';
 import { assertGitRepo, execGit } from './git.js';
 import { findMatchingPattern, normalizePath } from './glob.js';
@@ -14,12 +15,6 @@ export class HookError extends Error {
   }
 }
 
-/**
- * Read complete UTF-8 text from an input stream.
- *
- * @param {AsyncIterable<Buffer | string> | string} [stdin]
- * @returns {Promise<string>}
- */
 export async function readStdinText(stdin = process.stdin) {
   if (typeof stdin === 'string') {
     return stdin;
@@ -32,12 +27,6 @@ export async function readStdinText(stdin = process.stdin) {
   return Buffer.concat(chunks).toString('utf8');
 }
 
-/**
- * Parse and validate a JSON hook payload string.
- *
- * @param {string} rawInput
- * @returns {Record<string, unknown>}
- */
 export function parseHookPayload(rawInput) {
   if (typeof rawInput !== 'string' || rawInput.trim().length === 0) {
     throw new HookError('Hook payload on stdin is empty; expected a JSON object.', {
@@ -305,18 +294,6 @@ function buildHookReason(decision, findings) {
   return 'No policy violations detected.';
 }
 
-/**
- * Evaluate a Claude Code PreToolUse JSON payload against diff-veto policy and diff rules
- * before any disk write or command execution.
- *
- * @param {Record<string, unknown>} payload
- * @param {{ dir?: string, policyPath?: string | null, cwd?: string }} [options]
- * @returns {Promise<{
- *   decision: 'allow' | 'ask' | 'deny',
- *   reason: string,
- *   findings: Array<object>
- * }>}
- */
 export async function evaluateClaudeCodeHook(
   payload,
   { dir = process.cwd(), policyPath = null, cwd = process.cwd() } = {},
@@ -439,9 +416,24 @@ export async function evaluateClaudeCodeHook(
 
   const hasBlocked = findings.some((f) => f.severity === 'BLOCKED');
   const hasHigh = findings.some((f) => f.severity === 'HIGH');
+  const hasMedium = findings.some((f) => f.severity === 'MEDIUM');
 
+  const tier = hasBlocked ? 'BLOCKED' : hasHigh ? 'HIGH' : hasMedium ? 'MEDIUM' : 'LOW';
   const decision = hasBlocked ? 'deny' : hasHigh ? 'ask' : 'allow';
   const reason = buildHookReason(decision, findings);
+
+  const latestCheckpointId = await getLatestCheckpointId(repoRoot);
+  await appendAuditEntry(repoRoot, {
+    action: 'hook',
+    agent: 'claude-code',
+    reason,
+    checkpointId: latestCheckpointId,
+    tier,
+    decision,
+    approvalNote: null,
+    files: normalizedPath ? [normalizedPath] : [],
+    findings,
+  });
 
   return {
     decision,
@@ -498,13 +490,6 @@ const PRE_COMMIT_SCRIPT = [
   '',
 ].join('\n');
 
-/**
- * Install a portable POSIX pre-commit hook into the repository's configured Git hooks directory.
- * Backs up any existing pre-commit file before writing the new hook.
- *
- * @param {string} [dir]
- * @returns {Promise<{ repoRoot: string, hooksDir: string, hookPath: string, backupPath: string | null }>}
- */
 export async function installPreCommitHook(dir = process.cwd()) {
   const { repoRoot } = await assertGitRepo(dir);
   const hooksPathRes = await execGit(['rev-parse', '--git-path', 'hooks'], {

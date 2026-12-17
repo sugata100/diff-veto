@@ -57,17 +57,6 @@ export class PolicyError extends Error {
   }
 }
 
-/**
- * Return a fresh mutable deep copy of the default policy object.
- *
- * @returns {{
- *   allow: string[],
- *   deny: string[],
- *   requireApproval: string[],
- *   limits: { maxFilesChanged: number, maxLinesChanged: number, maxLinesDeleted: number },
- *   disabledRules: string[]
- * }}
- */
 export function createDefaultPolicy() {
   return {
     allow: [...DEFAULT_POLICY.allow],
@@ -138,18 +127,6 @@ function validateLimits(rawLimits) {
   return limits;
 }
 
-/**
- * Validate a parsed policy object and fill omitted optional fields with defaults.
- *
- * @param {unknown} raw
- * @returns {{
- *   allow: string[],
- *   deny: string[],
- *   requireApproval: string[],
- *   limits: { maxFilesChanged: number, maxLinesChanged: number, maxLinesDeleted: number },
- *   disabledRules: string[]
- * }}
- */
 export function validatePolicy(raw) {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
     throw new PolicyError('Policy root must be a JSON object.', {
@@ -214,16 +191,6 @@ async function readAndParsePolicyFile(filePath) {
   return validatePolicy(parsed);
 }
 
-/**
- * Load and validate `diff-veto.json`.
- *
- * @param {{ repoRoot: string, dir?: string, policyPath?: string | null, cwd?: string }} options
- * @returns {Promise<{
- *   policy: ReturnType<typeof createDefaultPolicy>,
- *   policyPath: string | null,
- *   source: 'file' | 'default'
- * }>}
- */
 export async function loadPolicy({
   repoRoot,
   dir = repoRoot,
@@ -282,17 +249,45 @@ export async function loadPolicy({
   };
 }
 
-/**
- * Create a default `diff-veto.json` policy file in `targetDir`.
- *
- * @param {string} [targetDir]
- * @param {{ force?: boolean }} [options]
- * @returns {Promise<{
- *   policyPath: string,
- *   policy: ReturnType<typeof createDefaultPolicy>,
- *   overwritten: boolean
- * }>}
- */
+async function ensureDiffVetoGitignored(targetDir) {
+  const gitignorePath = path.join(targetDir, '.gitignore');
+  let existingContent = '';
+
+  try {
+    const giStat = await stat(gitignorePath);
+    if (giStat.isDirectory()) {
+      return false;
+    }
+    existingContent = await readFile(gitignorePath, 'utf8');
+  } catch (err) {
+    if (!err || err.code !== 'ENOENT') {
+      return false;
+    }
+  }
+
+  const lines = existingContent.split(/\r?\n/);
+  const alreadyIgnored = lines.some((line) => {
+    const trimmed = line.trim();
+    return (
+      trimmed === '.diff-veto' ||
+      trimmed === '.diff-veto/' ||
+      trimmed === '/.diff-veto' ||
+      trimmed === '/.diff-veto/'
+    );
+  });
+
+  if (alreadyIgnored) {
+    return false;
+  }
+
+  const prefix =
+    existingContent.length === 0 || existingContent.endsWith('\n')
+      ? existingContent
+      : `${existingContent}\n`;
+  await writeFile(gitignorePath, `${prefix}.diff-veto/\n`, 'utf8');
+  return true;
+}
+
 export async function initPolicy(targetDir = process.cwd(), { force = false } = {}) {
   const resolvedDir = path.resolve(targetDir);
 
@@ -318,9 +313,10 @@ export async function initPolicy(targetDir = process.cwd(), { force = false } = 
   try {
     const existingStat = await stat(policyPath);
     if (existingStat.isDirectory()) {
-      throw new PolicyError(`Cannot write policy file because path is a directory: ${policyPath}`, {
-        code: 'POLICY_IS_DIR',
-      });
+      throw new PolicyError(
+        `Cannot write policy file because path is a directory: ${policyPath}`,
+        { code: 'POLICY_IS_DIR' },
+      );
     }
     existed = true;
     if (!force) {
@@ -334,10 +330,10 @@ export async function initPolicy(targetDir = process.cwd(), { force = false } = 
       throw err;
     }
     if (!err || err.code !== 'ENOENT') {
-      throw new PolicyError(`Unable to check existing policy file ${policyPath}: ${err.message}`, {
-        cause: err,
-        code: 'POLICY_WRITE_ERROR',
-      });
+      throw new PolicyError(
+        `Unable to check existing policy file ${policyPath}: ${err.message}`,
+        { cause: err, code: 'POLICY_WRITE_ERROR' },
+      );
     }
   }
 
@@ -353,25 +349,16 @@ export async function initPolicy(targetDir = process.cwd(), { force = false } = 
     });
   }
 
+  const gitignoreUpdated = await ensureDiffVetoGitignored(resolvedDir);
+
   return {
     policyPath,
     policy,
     overwritten: existed,
+    gitignoreUpdated,
   };
 }
 
-/**
- * Evaluate collected Git changes and optional diff-scanner findings against a policy.
- *
- * Risk tiers: `LOW`, `MEDIUM`, `HIGH`, `BLOCKED`.
- * - `LOW`: exits `0`
- * - `MEDIUM`: exits `0` (or `1` when `strict` is `true`)
- * - `HIGH` / `BLOCKED`: exits `1`
- *
- * @param {object} gitChanges
- * @param {ReturnType<typeof createDefaultPolicy>} rawPolicy
- * @param {{ diffFindings?: object[], strict?: boolean }} [options]
- */
 export function evaluatePolicy(
   gitChanges,
   rawPolicy,

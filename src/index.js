@@ -8,11 +8,29 @@ import {
 } from './approval.js';
 import { CliArgsError, getHelpText, parseCliArgs } from './args.js';
 import {
+  appendAuditEntry,
+  AUDIT_DIRNAME,
+  AUDIT_FILENAME,
+  AuditError,
+  formatAuditTimestamp,
+  generateAuditId,
+  getAuditLogPath,
+  getLatestCheckpointId,
+  readAuditEntries,
+  resolveAuditEntry,
+} from './audit.js';
+import {
+  CheckpointError,
+  createCheckpoint,
+  generateCheckpointId,
+  rollbackCheckpoint,
+} from './checkpoint.js';
+import {
   collectGitDiffs,
   findPackageJsonDependencyRanges,
   parseUnifiedDiff,
 } from './diffParser.js';
-import { assertGitRepo, collectGitChanges, GitError, isGitRepo } from './git.js';
+import { assertGitRepo, collectGitChanges, GitError, hasHeadCommit, isGitRepo } from './git.js';
 import {
   findMatchingPattern,
   globToRegExp,
@@ -40,9 +58,12 @@ import {
 import {
   formatApprovalOutcome,
   formatCheckReport,
+  formatCheckpointReport,
   formatError,
+  formatExplainReport,
   formatInitReport,
   formatInstallHookReport,
+  formatRollbackReport,
 } from './reporter.js';
 import { redactSecrets, scanDiffs, SCANNER_RULES } from './riskScanner.js';
 
@@ -52,12 +73,6 @@ const PACKAGE_JSON_PATH = path.resolve(__dirname, '..', 'package.json');
 
 let cachedVersion = null;
 
-/**
- * Read the package version from `package.json` using `readFileSync`
- * (cross-platform, no JSON import assertions).
- *
- * @returns {string}
- */
 export function getPackageVersion() {
   if (cachedVersion === null) {
     const raw = readFileSync(PACKAGE_JSON_PATH, 'utf8');
@@ -67,11 +82,6 @@ export function getPackageVersion() {
   return cachedVersion;
 }
 
-/**
- * Run a full Git repository policy and diff risk scan programmatically.
- *
- * @param {{ dir?: string, policyPath?: string | null, cwd?: string, strict?: boolean }} [options]
- */
 export async function checkRepository({
   dir = process.cwd(),
   policyPath = null,
@@ -102,20 +112,6 @@ export async function checkRepository({
   };
 }
 
-/**
- * Execute the `diff-veto` CLI and return the numeric exit code (0, 1, or 2).
- *
- * @param {string[]} [argv]
- * @param {{
- *   stdin?: NodeJS.ReadableStream & { isTTY?: boolean },
- *   stdout?: { write: (chunk: string) => unknown, isTTY?: boolean },
- *   stderr?: { write: (chunk: string) => unknown, isTTY?: boolean },
- *   cwd?: string,
- *   env?: NodeJS.ProcessEnv,
- *   promptFn?: (question: string) => Promise<string> | string
- * }} [io]
- * @returns {Promise<number>}
- */
 export async function runCli(argv = process.argv.slice(2), io = {}) {
   const stdin = io.stdin || process.stdin;
   const stdout = io.stdout || process.stdout;
@@ -134,13 +130,16 @@ export async function runCli(argv = process.argv.slice(2), io = {}) {
   }
 
   if (parsed.help) {
-    const topic =
-      parsed.command === 'init' ||
-      parsed.command === 'check' ||
-      parsed.command === 'hook' ||
-      parsed.command === 'install-hook'
-        ? parsed.command
-        : 'help';
+    const helpTopics = new Set([
+      'init',
+      'check',
+      'hook',
+      'install-hook',
+      'checkpoint',
+      'rollback',
+      'explain',
+    ]);
+    const topic = helpTopics.has(parsed.command) ? parsed.command : 'help';
     stdout.write(`${getHelpText(version, topic)}\n`);
     return 0;
   }
@@ -170,25 +169,49 @@ export async function runCli(argv = process.argv.slice(2), io = {}) {
       const color = Boolean(stdout.isTTY && !env.NO_COLOR && !isJson);
       stdout.write(`${formatCheckReport(report, { json: isJson, color })}\n`);
 
-      if (report.exitCode === 0) {
-        return 0;
+      let finalExitCode = report.exitCode;
+      let gateResult = { prompted: false, approved: false, note: '', overridden: false };
+
+      if (report.exitCode !== 0) {
+        gateResult = await runApprovalGate(report, {
+          allowOverride: Boolean(parsed.options.allowOverride),
+          nonInteractive: Boolean(parsed.options.nonInteractive),
+          json: isJson,
+          stdin,
+          stdout,
+          promptFn,
+        });
+
+        if (gateResult.prompted) {
+          stdout.write(`${formatApprovalOutcome(gateResult, { color })}\n`);
+          finalExitCode = gateResult.approved ? 0 : 1;
+        }
       }
 
-      const gateResult = await runApprovalGate(report, {
-        allowOverride: Boolean(parsed.options.allowOverride),
-        nonInteractive: Boolean(parsed.options.nonInteractive),
-        json: isJson,
-        stdin,
-        stdout,
-        promptFn,
+      const decision = gateResult.prompted
+        ? gateResult.approved
+          ? gateResult.overridden
+            ? 'overridden'
+            : 'approved'
+          : 'denied'
+        : finalExitCode === 0
+          ? 'allow'
+          : 'deny';
+
+      const latestCheckpointId = await getLatestCheckpointId(report.repoRoot);
+      await appendAuditEntry(report.repoRoot, {
+        action: 'check',
+        agent: parsed.options.agent || null,
+        reason: parsed.options.reason || null,
+        checkpointId: latestCheckpointId,
+        tier: report.risk,
+        decision,
+        approvalNote: gateResult.note || null,
+        files: report.files.map((file) => file.path),
+        findings: report.findings,
       });
 
-      if (gateResult.prompted) {
-        stdout.write(`${formatApprovalOutcome(gateResult, { color })}\n`);
-        return gateResult.approved ? 0 : 1;
-      }
-
-      return report.exitCode;
+      return finalExitCode;
     }
 
     if (parsed.command === 'hook') {
@@ -211,6 +234,38 @@ export async function runCli(argv = process.argv.slice(2), io = {}) {
       return 0;
     }
 
+    if (parsed.command === 'checkpoint') {
+      const targetDir = parsed.options.dir ? path.resolve(cwd, parsed.options.dir) : cwd;
+      const result = await createCheckpoint(targetDir, {
+        reason: parsed.options.reason || null,
+        agent: parsed.options.agent || null,
+      });
+      stdout.write(`${formatCheckpointReport(result)}\n`);
+      return 0;
+    }
+
+    if (parsed.command === 'rollback') {
+      const targetDir = parsed.options.dir ? path.resolve(cwd, parsed.options.dir) : cwd;
+      const fileResolveCwd = parsed.options.dir ? targetDir : cwd;
+      const result = await rollbackCheckpoint(parsed.checkpointId, {
+        dir: targetDir,
+        file: parsed.options.file || null,
+        cwd: fileResolveCwd,
+      });
+      stdout.write(`${formatRollbackReport(result)}\n`);
+      return 0;
+    }
+
+    if (parsed.command === 'explain') {
+      const targetDir = parsed.options.dir ? path.resolve(cwd, parsed.options.dir) : cwd;
+      const { repoRoot } = await assertGitRepo(targetDir);
+      const entry = await resolveAuditEntry(repoRoot, parsed.id || null);
+      const isJson = Boolean(parsed.options.json);
+      const color = Boolean(stdout.isTTY && !env.NO_COLOR && !isJson);
+      stdout.write(`${formatExplainReport(entry, { json: isJson, color })}\n`);
+      return 0;
+    }
+
     stderr.write(`${formatError(new CliArgsError(`Unknown command: ${parsed.command}`))}\n`);
     return 2;
   } catch (err) {
@@ -220,10 +275,16 @@ export async function runCli(argv = process.argv.slice(2), io = {}) {
 }
 
 export {
+  appendAuditEntry,
   assertGitRepo,
+  AUDIT_DIRNAME,
+  AUDIT_FILENAME,
+  AuditError,
+  CheckpointError,
   CliArgsError,
   collectGitChanges,
   collectGitDiffs,
+  createCheckpoint,
   createDefaultPolicy,
   DEFAULT_POLICY,
   DEFAULT_POLICY_FILENAME,
@@ -232,9 +293,15 @@ export {
   findMatchingPattern,
   findPackageJsonDependencyRanges,
   formatApprovalSummary,
+  formatAuditTimestamp,
+  generateAuditId,
+  generateCheckpointId,
+  getAuditLogPath,
   getHelpText,
+  getLatestCheckpointId,
   GitError,
   globToRegExp,
+  hasHeadCommit,
   HookError,
   initPolicy,
   installPreCommitHook,
@@ -247,8 +314,11 @@ export {
   parseHookPayload,
   parseUnifiedDiff,
   PolicyError,
+  readAuditEntries,
   readStdinText,
   redactSecrets,
+  resolveAuditEntry,
+  rollbackCheckpoint,
   runApprovalGate,
   scanDiffs,
   SCANNER_RULES,
