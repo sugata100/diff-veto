@@ -31,6 +31,7 @@ async function createTempGitRepo({ withInitialCommit = true } = {}) {
   await git(dir, ['init']);
   await git(dir, ['config', 'user.name', 'Test User']);
   await git(dir, ['config', 'user.email', 'test@example.com']);
+  await git(dir, ['config', 'core.autocrlf', 'false']);
 
   if (withInitialCommit) {
     await mkdir(path.join(dir, 'src'), { recursive: true });

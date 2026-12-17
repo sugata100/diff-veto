@@ -34,6 +34,7 @@ async function createTempGitRepo() {
   await git(dir, ['init']);
   await git(dir, ['config', 'user.name', 'Test User']);
   await git(dir, ['config', 'user.email', 'test@example.com']);
+  await git(dir, ['config', 'core.autocrlf', 'false']);
 
   await mkdir(path.join(dir, 'src', 'auth'), { recursive: true });
   await writeFile(path.join(dir, 'README.md'), '# Runner Fixture\n', 'utf8');
