@@ -1,0 +1,5 @@
+node_modules/
+coverage/
+.diff-veto/
+*.tgz
+.DS_Store

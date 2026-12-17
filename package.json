@@ -1,0 +1,47 @@
+{
+  "name": "@sugata100/diff-veto",
+  "version": "0.1.0",
+  "description": "Zero-dependency Git diff risk firewall and policy gate for AI agents and developers",
+  "type": "module",
+  "main": "./src/index.js",
+  "exports": {
+    ".": "./src/index.js"
+  },
+  "bin": {
+    "diff-veto": "bin/cli.js"
+  },
+  "files": [
+    "bin",
+    "src",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "keywords": [
+    "git",
+    "diff",
+    "policy",
+    "firewall",
+    "security",
+    "cli",
+    "ai-agent"
+  ],
+  "author": "Sugata Patra",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/sugata100/diff-veto.git"
+  },
+  "bugs": {
+    "url": "https://github.com/sugata100/diff-veto/issues"
+  },
+  "homepage": "https://github.com/sugata100/diff-veto#readme"
+}
