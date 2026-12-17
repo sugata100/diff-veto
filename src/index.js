@@ -1,6 +1,11 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {
+  formatApprovalSummary,
+  runApprovalGate,
+  shouldPromptForApproval,
+} from './approval.js';
 import { CliArgsError, getHelpText, parseCliArgs } from './args.js';
 import {
   collectGitDiffs,
@@ -16,6 +21,13 @@ import {
   normalizePath,
 } from './glob.js';
 import {
+  evaluateClaudeCodeHook,
+  HookError,
+  installPreCommitHook,
+  parseHookPayload,
+  readStdinText,
+} from './hooks.js';
+import {
   createDefaultPolicy,
   DEFAULT_POLICY,
   DEFAULT_POLICY_FILENAME,
@@ -25,7 +37,13 @@ import {
   PolicyError,
   validatePolicy,
 } from './policy.js';
-import { formatCheckReport, formatError, formatInitReport } from './reporter.js';
+import {
+  formatApprovalOutcome,
+  formatCheckReport,
+  formatError,
+  formatInitReport,
+  formatInstallHookReport,
+} from './reporter.js';
 import { redactSecrets, scanDiffs, SCANNER_RULES } from './riskScanner.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -89,18 +107,22 @@ export async function checkRepository({
  *
  * @param {string[]} [argv]
  * @param {{
+ *   stdin?: NodeJS.ReadableStream & { isTTY?: boolean },
  *   stdout?: { write: (chunk: string) => unknown, isTTY?: boolean },
  *   stderr?: { write: (chunk: string) => unknown, isTTY?: boolean },
  *   cwd?: string,
- *   env?: NodeJS.ProcessEnv
+ *   env?: NodeJS.ProcessEnv,
+ *   promptFn?: (question: string) => Promise<string> | string
  * }} [io]
  * @returns {Promise<number>}
  */
 export async function runCli(argv = process.argv.slice(2), io = {}) {
+  const stdin = io.stdin || process.stdin;
   const stdout = io.stdout || process.stdout;
   const stderr = io.stderr || process.stderr;
   const cwd = io.cwd || process.cwd();
   const env = io.env || process.env;
+  const promptFn = typeof io.promptFn === 'function' ? io.promptFn : null;
   const version = getPackageVersion();
 
   let parsed;
@@ -112,7 +134,13 @@ export async function runCli(argv = process.argv.slice(2), io = {}) {
   }
 
   if (parsed.help) {
-    const topic = parsed.command === 'init' || parsed.command === 'check' ? parsed.command : 'help';
+    const topic =
+      parsed.command === 'init' ||
+      parsed.command === 'check' ||
+      parsed.command === 'hook' ||
+      parsed.command === 'install-hook'
+        ? parsed.command
+        : 'help';
     stdout.write(`${getHelpText(version, topic)}\n`);
     return 0;
   }
@@ -138,9 +166,49 @@ export async function runCli(argv = process.argv.slice(2), io = {}) {
         cwd,
         strict: Boolean(parsed.options.strict),
       });
-      const color = Boolean(stdout.isTTY && !env.NO_COLOR && !parsed.options.json);
-      stdout.write(`${formatCheckReport(report, { json: Boolean(parsed.options.json), color })}\n`);
+      const isJson = Boolean(parsed.options.json);
+      const color = Boolean(stdout.isTTY && !env.NO_COLOR && !isJson);
+      stdout.write(`${formatCheckReport(report, { json: isJson, color })}\n`);
+
+      if (report.exitCode === 0) {
+        return 0;
+      }
+
+      const gateResult = await runApprovalGate(report, {
+        allowOverride: Boolean(parsed.options.allowOverride),
+        nonInteractive: Boolean(parsed.options.nonInteractive),
+        json: isJson,
+        stdin,
+        stdout,
+        promptFn,
+      });
+
+      if (gateResult.prompted) {
+        stdout.write(`${formatApprovalOutcome(gateResult, { color })}\n`);
+        return gateResult.approved ? 0 : 1;
+      }
+
       return report.exitCode;
+    }
+
+    if (parsed.command === 'hook') {
+      const targetDir = parsed.options.dir ? path.resolve(cwd, parsed.options.dir) : cwd;
+      const rawStdin = await readStdinText(stdin);
+      const payload = parseHookPayload(rawStdin);
+      const response = await evaluateClaudeCodeHook(payload, {
+        dir: targetDir,
+        policyPath: parsed.options.policy,
+        cwd,
+      });
+      stdout.write(`${JSON.stringify(response, null, 2)}\n`);
+      return 0;
+    }
+
+    if (parsed.command === 'install-hook') {
+      const targetDir = parsed.options.dir ? path.resolve(cwd, parsed.options.dir) : cwd;
+      const result = await installPreCommitHook(targetDir);
+      stdout.write(`${formatInstallHookReport(result)}\n`);
+      return 0;
     }
 
     stderr.write(`${formatError(new CliArgsError(`Unknown command: ${parsed.command}`))}\n`);
@@ -159,23 +227,31 @@ export {
   createDefaultPolicy,
   DEFAULT_POLICY,
   DEFAULT_POLICY_FILENAME,
+  evaluateClaudeCodeHook,
   evaluatePolicy,
   findMatchingPattern,
   findPackageJsonDependencyRanges,
+  formatApprovalSummary,
   getHelpText,
   GitError,
   globToRegExp,
+  HookError,
   initPolicy,
+  installPreCommitHook,
   isGitRepo,
   loadPolicy,
   matchAnyGlob,
   matchGlob,
   normalizePath,
   parseCliArgs,
+  parseHookPayload,
   parseUnifiedDiff,
   PolicyError,
+  readStdinText,
   redactSecrets,
+  runApprovalGate,
   scanDiffs,
   SCANNER_RULES,
+  shouldPromptForApproval,
   validatePolicy,
 };

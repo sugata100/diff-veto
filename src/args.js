@@ -6,28 +6,21 @@ export class CliArgsError extends Error {
   }
 }
 
+const VALID_COMMANDS = new Set(['init', 'check', 'hook', 'install-hook']);
+const VALID_HOOK_ADAPTERS = new Set(['claude-code']);
+
 /**
  * Parse CLI arguments for `diff-veto`.
  *
  * Supported forms:
- * - `diff-veto --help | -h | help`
+ * - `diff-veto --help | -h | help [command]`
  * - `diff-veto --version | -v | -V`
  * - `diff-veto init [--dir <path>] [--force]`
- * - `diff-veto check [--dir <path>] [--policy <path>] [--json] [--strict]`
+ * - `diff-veto check [--dir <path>] [--policy <path>] [--json] [--strict] [--non-interactive] [--allow-override]`
+ * - `diff-veto hook claude-code [--dir <path>] [--policy <path>]`
+ * - `diff-veto install-hook [--dir <path>]`
  *
  * @param {string[]} [argv]
- * @returns {{
- *   command: 'help' | 'version' | 'init' | 'check',
- *   help: boolean,
- *   version: boolean,
- *   options: {
- *     dir?: string | null,
- *     force?: boolean,
- *     policy?: string | null,
- *     json?: boolean,
- *     strict?: boolean
- *   }
- * }}
  */
 export function parseCliArgs(argv = []) {
   if (!Array.isArray(argv)) {
@@ -43,7 +36,7 @@ export function parseCliArgs(argv = []) {
   if (first === '--help' || first === '-h' || first === 'help') {
     if (first === 'help' && argv.length > 1) {
       const sub = argv[1];
-      if (sub === 'init' || sub === 'check') {
+      if (VALID_COMMANDS.has(sub)) {
         return { command: sub, help: true, version: false, options: {} };
       }
       throw new CliArgsError(`Unknown command: ${sub}`);
@@ -62,22 +55,52 @@ export function parseCliArgs(argv = []) {
     throw new CliArgsError(`Unknown option: ${first}`);
   }
 
-  if (first !== 'init' && first !== 'check') {
+  if (!VALID_COMMANDS.has(first)) {
     throw new CliArgsError(`Unknown command: ${first}`);
   }
 
   const command = first;
-  const options =
-    command === 'init'
-      ? { dir: null, force: false }
-      : { dir: null, policy: null, json: false, strict: false };
+  let adapter = null;
+  let startIndex = 1;
 
-  let i = 1;
+  if (command === 'hook') {
+    const nextToken = argv[1];
+    if (nextToken === '--help' || nextToken === '-h') {
+      return { command: 'hook', help: true, version: false, options: {} };
+    }
+    if (!nextToken || nextToken.startsWith('-')) {
+      throw new CliArgsError('Missing hook adapter name. Supported adapters: claude-code');
+    }
+    if (!VALID_HOOK_ADAPTERS.has(nextToken)) {
+      throw new CliArgsError(
+        `Unknown hook adapter: ${nextToken}. Supported adapters: claude-code`,
+      );
+    }
+    adapter = nextToken;
+    startIndex = 2;
+  }
+
+  let options;
+  if (command === 'init') {
+    options = { dir: null, force: false };
+  } else if (command === 'check') {
+    options = { dir: null, policy: null, json: false, strict: false };
+  } else if (command === 'hook') {
+    options = { dir: null, policy: null };
+  } else {
+    options = { dir: null };
+  }
+
+  let i = startIndex;
   while (i < argv.length) {
     const token = argv[i];
 
     if (token === '--help' || token === '-h') {
-      return { command, help: true, version: false, options };
+      const helpResult = { command, help: true, version: false, options };
+      if (adapter) {
+        helpResult.adapter = adapter;
+      }
+      return helpResult;
     }
 
     if (token === '--') {
@@ -123,7 +146,7 @@ export function parseCliArgs(argv = []) {
     } else if (command === 'init' && flag === '--force') {
       assertNoValue();
       options.force = true;
-    } else if (command === 'check' && flag === '--policy') {
+    } else if ((command === 'check' || command === 'hook') && flag === '--policy') {
       options.policy = readValue();
     } else if (command === 'check' && flag === '--json') {
       assertNoValue();
@@ -131,6 +154,12 @@ export function parseCliArgs(argv = []) {
     } else if (command === 'check' && flag === '--strict') {
       assertNoValue();
       options.strict = true;
+    } else if (command === 'check' && flag === '--non-interactive') {
+      assertNoValue();
+      options.nonInteractive = true;
+    } else if (command === 'check' && flag === '--allow-override') {
+      assertNoValue();
+      options.allowOverride = true;
     } else {
       throw new CliArgsError(`Unknown option for "${command}": ${flag}`);
     }
@@ -138,14 +167,18 @@ export function parseCliArgs(argv = []) {
     i += 1;
   }
 
-  return { command, help: false, version: false, options };
+  const result = { command, help: false, version: false, options };
+  if (adapter) {
+    result.adapter = adapter;
+  }
+  return result;
 }
 
 /**
  * Return formatted CLI help text.
  *
  * @param {string} version
- * @param {'help' | 'init' | 'check'} [command]
+ * @param {'help' | 'init' | 'check' | 'hook' | 'install-hook'} [command]
  * @returns {string}
  */
 export function getHelpText(version, command = 'help') {
@@ -168,19 +201,55 @@ export function getHelpText(version, command = 'help') {
       `diff-veto v${version} — evaluate Git changes against diff-veto policy`,
       '',
       'Usage:',
-      '  diff-veto check [--dir <path>] [--policy <path>] [--json] [--strict]',
+      '  diff-veto check [--dir <path>] [--policy <path>] [--json] [--strict] [--non-interactive] [--allow-override]',
+      '',
+      'Options:',
+      '  --dir <path>       Target Git repository directory (default: current directory)',
+      '  --policy <path>    Path to a custom policy JSON file',
+      '  --json             Output evaluation result as JSON (non-interactive)',
+      '  --strict           Treat MEDIUM risk findings as failures (exit 1)',
+      '  --non-interactive  Fail closed without prompting on HIGH/BLOCKED findings',
+      '  --allow-override   Allow interactive TTY override prompt on BLOCKED findings',
+      '  -h, --help         Show help',
+      '',
+      'Exit codes:',
+      '  0  LOW risk (or MEDIUM without --strict, or approved via interactive gate)',
+      '  1  HIGH or BLOCKED risk (or MEDIUM with --strict)',
+      '  2  Invalid flags, invalid policy JSON/schema, or non-Git directory',
+    ].join('\n');
+  }
+
+  if (command === 'hook') {
+    return [
+      `diff-veto v${version} — pre-write / pre-execution tool hook adapters`,
+      '',
+      'Usage:',
+      '  diff-veto hook claude-code [--dir <path>] [--policy <path>]',
+      '',
+      'Adapters:',
+      '  claude-code      Read Claude Code JSON tool-call payload from stdin and emit JSON decision',
       '',
       'Options:',
       '  --dir <path>     Target Git repository directory (default: current directory)',
       '  --policy <path>  Path to a custom policy JSON file',
-      '  --json           Output evaluation result as JSON',
-      '  --strict         Treat MEDIUM risk findings as failures (exit 1)',
       '  -h, --help       Show help',
       '',
       'Exit codes:',
-      '  0  LOW risk (or MEDIUM without --strict)',
-      '  1  HIGH or BLOCKED risk (or MEDIUM with --strict)',
-      '  2  Invalid flags, invalid policy JSON/schema, or non-Git directory',
+      '  0  Valid hook evaluation completed (decision written to stdout as JSON)',
+      '  2  Invalid flags, invalid/empty stdin JSON, invalid policy, or non-Git directory',
+    ].join('\n');
+  }
+
+  if (command === 'install-hook') {
+    return [
+      `diff-veto v${version} — install Git pre-commit hook`,
+      '',
+      'Usage:',
+      '  diff-veto install-hook [--dir <path>]',
+      '',
+      'Options:',
+      '  --dir <path>   Target Git repository directory (default: current directory)',
+      '  -h, --help     Show help',
     ].join('\n');
   }
 
@@ -189,21 +258,25 @@ export function getHelpText(version, command = 'help') {
     '',
     'Usage:',
     '  diff-veto init [--dir <path>] [--force]',
-    '  diff-veto check [--dir <path>] [--policy <path>] [--json] [--strict]',
+    '  diff-veto check [--dir <path>] [--policy <path>] [--json] [--strict] [--non-interactive] [--allow-override]',
+    '  diff-veto hook claude-code [--dir <path>] [--policy <path>]',
+    '  diff-veto install-hook [--dir <path>]',
     '  diff-veto --help',
     '  diff-veto --version',
     '',
     'Commands:',
-    '  init   Create a default diff-veto.json policy file',
-    '  check  Inspect staged, unstaged, and untracked Git changes against policy',
+    '  init          Create a default diff-veto.json policy file',
+    '  check         Inspect staged, unstaged, and untracked Git changes against policy',
+    '  hook          Evaluate AI agent tool-call JSON payloads before disk writes',
+    '  install-hook  Install a portable Git pre-commit hook (backing up any existing hook)',
     '',
     'Global Options:',
     '  -h, --help     Show help',
     '  -v, --version  Show version number',
     '',
     'Exit codes:',
-    '  0  LOW risk (or MEDIUM without --strict)',
+    '  0  LOW risk (or MEDIUM without --strict, or approved via interactive gate)',
     '  1  HIGH or BLOCKED risk (or MEDIUM with --strict)',
-    '  2  Invalid flags, invalid policy JSON/schema, or non-Git directory',
+    '  2  Invalid flags, invalid policy/stdin JSON, or non-Git directory',
   ].join('\n');
 }

@@ -109,6 +109,29 @@ export function formatCheckReport(report, { json = false, color = false } = {}) 
 }
 
 /**
+ * Format the outcome of an interactive approval prompt.
+ *
+ * @param {{ approved: boolean, note: string, overridden: boolean }} result
+ * @param {{ color?: boolean }} [options]
+ * @returns {string}
+ */
+export function formatApprovalOutcome(result, { color = false } = {}) {
+  const lines = [];
+  if (result.approved) {
+    const headline = result.overridden
+      ? 'Override approved for BLOCKED findings.'
+      : 'High-risk changes approved.';
+    lines.push(paint(headline, ANSI.green, color));
+    if (result.note) {
+      lines.push(`Approval note: ${result.note}`);
+    }
+  } else {
+    lines.push(paint('Changes not approved.', ANSI.red, color));
+  }
+  return lines.join('\n');
+}
+
+/**
  * Format a `diff-veto init` result for stdout.
  *
  * @param {{ policyPath: string, overwritten: boolean }} result
@@ -117,6 +140,21 @@ export function formatCheckReport(report, { json = false, color = false } = {}) 
 export function formatInitReport(result) {
   const action = result.overwritten ? 'Overwrote' : 'Created';
   return `${action} policy file: ${result.policyPath}`;
+}
+
+/**
+ * Format a `diff-veto install-hook` result for stdout.
+ *
+ * @param {{ hookPath: string, backupPath: string | null }} result
+ * @returns {string}
+ */
+export function formatInstallHookReport(result) {
+  const lines = [];
+  if (result.backupPath) {
+    lines.push(`Backed up existing pre-commit hook: ${result.backupPath}`);
+  }
+  lines.push(`Installed pre-commit hook: ${result.hookPath}`);
+  return lines.join('\n');
 }
 
 /**

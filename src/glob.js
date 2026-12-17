@@ -23,7 +23,7 @@ export function normalizePath(input) {
 }
 
 /**
- * Normalize a glob pattern and collapse redundant globstar/globstar segments.
+ * Normalize a glob pattern and collapse redundant double-globstar segments.
  *
  * @param {string} pattern
  * @returns {string}

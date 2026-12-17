@@ -1,6 +1,6 @@
 {
   "name": "@sugata100/diff-veto",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Zero-dependency Git diff risk firewall and policy gate for AI agents and developers",
   "type": "module",
   "main": "./src/index.js",
