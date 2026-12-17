@@ -14,6 +14,12 @@ export class AuditError extends Error {
   }
 }
 
+/**
+ * Format a UTC timestamp free of colons (`:`) for cross-platform safety.
+ *
+ * @param {Date} [date]
+ * @returns {string}
+ */
 export function formatAuditTimestamp(date = new Date()) {
   const pad = (value, width = 2) => String(value).padStart(width, '0');
   const yyyy = date.getUTCFullYear();
@@ -26,6 +32,12 @@ export function formatAuditTimestamp(date = new Date()) {
   return `${yyyy}-${mm}-${dd}T${hh}-${min}-${ss}.${ms}Z`;
 }
 
+/**
+ * Generate a unique colon-free audit event ID.
+ *
+ * @param {Date} [date]
+ * @returns {string}
+ */
 export function generateAuditId(date = new Date()) {
   const pad = (value, width = 2) => String(value).padStart(width, '0');
   const yyyy = date.getUTCFullYear();
@@ -94,6 +106,12 @@ export function getAuditLogPath(repoRoot) {
   return path.join(path.resolve(repoRoot), AUDIT_DIRNAME, AUDIT_FILENAME);
 }
 
+/**
+ * Append a redacted audit event entry to `.diff-veto/audit.jsonl`.
+ *
+ * @param {string} repoRoot
+ * @param {Record<string, unknown>} entry
+ */
 export async function appendAuditEntry(repoRoot, entry = {}) {
   const auditDir = path.join(path.resolve(repoRoot), AUDIT_DIRNAME);
   const auditPath = path.join(auditDir, AUDIT_FILENAME);
@@ -137,11 +155,22 @@ export async function appendAuditEntry(repoRoot, entry = {}) {
     findings: sanitizeAuditFindings(entry.findings),
   };
 
+  if (typeof entry.rolledBack === 'boolean') {
+    record.rolledBack = entry.rolledBack;
+  }
+
   await mkdir(auditDir, { recursive: true });
   await appendFile(auditPath, `${JSON.stringify(record)}\n`, 'utf8');
   return record;
 }
 
+/**
+ * Read all JSONL audit entries from `.diff-veto/audit.jsonl`.
+ * Never throws if the audit log file does not exist yet.
+ *
+ * @param {string} repoRoot
+ * @returns {Promise<Array<object>>}
+ */
 export async function readAuditEntries(repoRoot) {
   const auditPath = getAuditLogPath(repoRoot);
   let raw;
@@ -180,6 +209,12 @@ export async function readAuditEntries(repoRoot) {
   return entries;
 }
 
+/**
+ * Return the most recent checkpoint ID recorded in `.diff-veto/audit.jsonl`, or `null`.
+ *
+ * @param {string} repoRoot
+ * @returns {Promise<string | null>}
+ */
 export async function getLatestCheckpointId(repoRoot) {
   const entries = await readAuditEntries(repoRoot);
   for (let i = entries.length - 1; i >= 0; i -= 1) {
@@ -190,6 +225,14 @@ export async function getLatestCheckpointId(repoRoot) {
   return null;
 }
 
+/**
+ * Resolve an audit entry by explicit `id` (matching `entry.id` or `entry.checkpointId`),
+ * or return the latest entry when `id` is omitted.
+ *
+ * @param {string} repoRoot
+ * @param {string | null} [id]
+ * @returns {Promise<object | null>}
+ */
 export async function resolveAuditEntry(repoRoot, id = null) {
   const entries = await readAuditEntries(repoRoot);
 

@@ -66,6 +66,7 @@ import {
   formatRollbackReport,
 } from './reporter.js';
 import { redactSecrets, scanDiffs, SCANNER_RULES } from './riskScanner.js';
+import { buildSpawnSpec, RunnerError, runWrappedCommand } from './runner.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -73,6 +74,12 @@ const PACKAGE_JSON_PATH = path.resolve(__dirname, '..', 'package.json');
 
 let cachedVersion = null;
 
+/**
+ * Read the package version from `package.json` using `readFileSync`
+ * (cross-platform, no JSON import assertions).
+ *
+ * @returns {string}
+ */
 export function getPackageVersion() {
   if (cachedVersion === null) {
     const raw = readFileSync(PACKAGE_JSON_PATH, 'utf8');
@@ -82,6 +89,11 @@ export function getPackageVersion() {
   return cachedVersion;
 }
 
+/**
+ * Run a full Git repository policy and diff risk scan programmatically.
+ *
+ * @param {{ dir?: string, policyPath?: string | null, cwd?: string, strict?: boolean }} [options]
+ */
 export async function checkRepository({
   dir = process.cwd(),
   policyPath = null,
@@ -112,6 +124,20 @@ export async function checkRepository({
   };
 }
 
+/**
+ * Execute the `diff-veto` CLI and return the numeric exit code (0, 1, or 2).
+ *
+ * @param {string[]} [argv]
+ * @param {{
+ *   stdin?: NodeJS.ReadableStream & { isTTY?: boolean },
+ *   stdout?: { write: (chunk: string) => unknown, isTTY?: boolean },
+ *   stderr?: { write: (chunk: string) => unknown, isTTY?: boolean },
+ *   cwd?: string,
+ *   env?: NodeJS.ProcessEnv,
+ *   promptFn?: (question: string) => Promise<string> | string
+ * }} [io]
+ * @returns {Promise<number>}
+ */
 export async function runCli(argv = process.argv.slice(2), io = {}) {
   const stdin = io.stdin || process.stdin;
   const stdout = io.stdout || process.stdout;
@@ -133,6 +159,7 @@ export async function runCli(argv = process.argv.slice(2), io = {}) {
     const helpTopics = new Set([
       'init',
       'check',
+      'run',
       'hook',
       'install-hook',
       'checkpoint',
@@ -214,6 +241,27 @@ export async function runCli(argv = process.argv.slice(2), io = {}) {
       return finalExitCode;
     }
 
+    if (parsed.command === 'run') {
+      const result = await runWrappedCommand({
+        commandArgs: parsed.commandArgs,
+        reason: parsed.options.reason,
+        agent: parsed.options.agent,
+        autoRollback: Boolean(parsed.options.autoRollback),
+        strict: Boolean(parsed.options.strict),
+        nonInteractive: Boolean(parsed.options.nonInteractive),
+        allowOverride: Boolean(parsed.options.allowOverride),
+        dir: parsed.options.dir,
+        policyPath: parsed.options.policy,
+        version,
+        cwd,
+        env,
+        stdin,
+        stdout,
+        promptFn,
+      });
+      return result.exitCode;
+    }
+
     if (parsed.command === 'hook') {
       const targetDir = parsed.options.dir ? path.resolve(cwd, parsed.options.dir) : cwd;
       const rawStdin = await readStdinText(stdin);
@@ -280,6 +328,7 @@ export {
   AUDIT_DIRNAME,
   AUDIT_FILENAME,
   AuditError,
+  buildSpawnSpec,
   CheckpointError,
   CliArgsError,
   collectGitChanges,
@@ -320,6 +369,8 @@ export {
   resolveAuditEntry,
   rollbackCheckpoint,
   runApprovalGate,
+  RunnerError,
+  runWrappedCommand,
   scanDiffs,
   SCANNER_RULES,
   shouldPromptForApproval,

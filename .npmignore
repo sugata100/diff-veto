@@ -2,4 +2,6 @@ test/
 .github/
 .gitignore
 .diff-veto/
+node_modules/
+coverage/
 *.tgz

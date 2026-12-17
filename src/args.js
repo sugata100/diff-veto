@@ -9,6 +9,7 @@ export class CliArgsError extends Error {
 const VALID_COMMANDS = new Set([
   'init',
   'check',
+  'run',
   'hook',
   'install-hook',
   'checkpoint',
@@ -17,6 +18,23 @@ const VALID_COMMANDS = new Set([
 ]);
 const VALID_HOOK_ADAPTERS = new Set(['claude-code']);
 
+/**
+ * Parse CLI arguments for `diff-veto`.
+ *
+ * Supported forms:
+ * - `diff-veto --help | -h | help [command]`
+ * - `diff-veto --version | -v | -V`
+ * - `diff-veto init [--dir <path>] [--force]`
+ * - `diff-veto check [--dir <path>] [--policy <path>] [--json] [--strict] [--non-interactive] [--allow-override] [--reason <intent>] [--agent <name>]`
+ * - `diff-veto run --reason "<why>" [--agent "<name>"] [--auto-rollback] [--strict] [--non-interactive] [--allow-override] [--dir <path>] [--policy <path>] -- <command...>`
+ * - `diff-veto hook claude-code [--dir <path>] [--policy <path>]`
+ * - `diff-veto install-hook [--dir <path>]`
+ * - `diff-veto checkpoint [--dir <path>] [--reason <intent>] [--agent <name>]`
+ * - `diff-veto rollback <checkpoint-id> [--file <path>] [--dir <path>]`
+ * - `diff-veto explain [id] [--dir <path>] [--json]`
+ *
+ * @param {string[]} [argv]
+ */
 export function parseCliArgs(argv = []) {
   if (!Array.isArray(argv)) {
     throw new CliArgsError('CLI arguments must be an array.');
@@ -80,6 +98,17 @@ export function parseCliArgs(argv = []) {
     options = { dir: null, force: false };
   } else if (command === 'check') {
     options = { dir: null, policy: null, json: false, strict: false };
+  } else if (command === 'run') {
+    options = {
+      dir: null,
+      policy: null,
+      reason: null,
+      agent: null,
+      autoRollback: false,
+      strict: false,
+      nonInteractive: false,
+      allowOverride: false,
+    };
   } else if (command === 'hook') {
     options = { dir: null, policy: null };
   } else if (command === 'checkpoint') {
@@ -93,7 +122,10 @@ export function parseCliArgs(argv = []) {
   }
 
   const positionals = [];
+  let commandArgs = [];
+  let sawDoubleDash = false;
   let i = startIndex;
+
   while (i < argv.length) {
     const token = argv[i];
 
@@ -106,8 +138,13 @@ export function parseCliArgs(argv = []) {
     }
 
     if (token === '--') {
-      for (let j = i + 1; j < argv.length; j += 1) {
-        positionals.push(argv[j]);
+      sawDoubleDash = true;
+      if (command === 'run') {
+        commandArgs = argv.slice(i + 1);
+      } else {
+        for (let j = i + 1; j < argv.length; j += 1) {
+          positionals.push(argv[j]);
+        }
       }
       break;
     }
@@ -120,6 +157,11 @@ export function parseCliArgs(argv = []) {
         positionals.push(token);
         i += 1;
         continue;
+      }
+      if (command === 'run') {
+        throw new CliArgsError(
+          `Unexpected argument before "--": ${token}. Put "--" before the command to run.`,
+        );
       }
       throw new CliArgsError(`Unexpected argument: ${token}`);
     }
@@ -156,23 +198,26 @@ export function parseCliArgs(argv = []) {
     } else if (command === 'init' && flag === '--force') {
       assertNoValue();
       options.force = true;
-    } else if ((command === 'check' || command === 'hook') && flag === '--policy') {
+    } else if ((command === 'check' || command === 'hook' || command === 'run') && flag === '--policy') {
       options.policy = readValue();
     } else if ((command === 'check' || command === 'explain') && flag === '--json') {
       assertNoValue();
       options.json = true;
-    } else if (command === 'check' && flag === '--strict') {
+    } else if ((command === 'check' || command === 'run') && flag === '--strict') {
       assertNoValue();
       options.strict = true;
-    } else if (command === 'check' && flag === '--non-interactive') {
+    } else if ((command === 'check' || command === 'run') && flag === '--non-interactive') {
       assertNoValue();
       options.nonInteractive = true;
-    } else if (command === 'check' && flag === '--allow-override') {
+    } else if ((command === 'check' || command === 'run') && flag === '--allow-override') {
       assertNoValue();
       options.allowOverride = true;
-    } else if ((command === 'checkpoint' || command === 'check') && flag === '--reason') {
+    } else if (command === 'run' && flag === '--auto-rollback') {
+      assertNoValue();
+      options.autoRollback = true;
+    } else if ((command === 'checkpoint' || command === 'check' || command === 'run') && flag === '--reason') {
       options.reason = readValue();
-    } else if ((command === 'checkpoint' || command === 'check') && flag === '--agent') {
+    } else if ((command === 'checkpoint' || command === 'check' || command === 'run') && flag === '--agent') {
       options.agent = readValue();
     } else if (command === 'rollback' && flag === '--file') {
       options.file = readValue();
@@ -181,6 +226,26 @@ export function parseCliArgs(argv = []) {
     }
 
     i += 1;
+  }
+
+  if (command === 'run') {
+    if (!options.reason || options.reason.trim().length === 0) {
+      throw new CliArgsError(
+        'Option --reason is required for "run". Usage: diff-veto run --reason "<why>" [options] -- <command...>',
+      );
+    }
+    if (!sawDoubleDash || commandArgs.length === 0) {
+      throw new CliArgsError(
+        'Missing command after "--". Usage: diff-veto run --reason "<why>" [options] -- <command...>',
+      );
+    }
+    return {
+      command: 'run',
+      commandArgs,
+      help: false,
+      version: false,
+      options,
+    };
   }
 
   if (command !== 'rollback' && command !== 'explain' && positionals.length > 0) {
@@ -225,10 +290,17 @@ export function parseCliArgs(argv = []) {
   return result;
 }
 
+/**
+ * Return formatted CLI help text.
+ *
+ * @param {string} version
+ * @param {'help' | 'init' | 'check' | 'run' | 'hook' | 'install-hook' | 'checkpoint' | 'rollback' | 'explain'} [command]
+ * @returns {string}
+ */
 export function getHelpText(version, command = 'help') {
   if (command === 'init') {
     return [
-      `diff-veto v${version} — initialize policy configuration`,
+      `diff-veto v${version} - initialize policy configuration`,
       '',
       'Usage:',
       '  diff-veto init [--dir <path>] [--force]',
@@ -242,7 +314,7 @@ export function getHelpText(version, command = 'help') {
 
   if (command === 'check') {
     return [
-      `diff-veto v${version} — evaluate Git changes against diff-veto policy`,
+      `diff-veto v${version} - evaluate Git changes against diff-veto policy`,
       '',
       'Usage:',
       '  diff-veto check [--dir <path>] [--policy <path>] [--json] [--strict] [--non-interactive] [--allow-override] [--reason <intent>] [--agent <name>]',
@@ -265,9 +337,34 @@ export function getHelpText(version, command = 'help') {
     ].join('\n');
   }
 
+  if (command === 'run') {
+    return [
+      `diff-veto v${version} - wrap a command with pre-run checkpoint and post-run policy gate`,
+      '',
+      'Usage:',
+      '  diff-veto run --reason "<why>" [--agent "<name>"] [--auto-rollback] [--strict] [--non-interactive] [--allow-override] [--dir <path>] [--policy <path>] -- <command...>',
+      '',
+      'Options:',
+      '  --reason <why>     Required intent description recorded with the checkpoint and audit log',
+      '  --agent <name>     Optional agent or actor name recorded in the audit log',
+      '  --auto-rollback    Automatically roll back to the pre-run checkpoint if blocked or rejected',
+      '  --strict           Treat MEDIUM risk findings as failures (exit 1)',
+      '  --non-interactive  Fail closed without prompting on HIGH/BLOCKED findings',
+      '  --allow-override   Allow interactive TTY override prompt on BLOCKED findings',
+      '  --dir <path>       Target Git repository directory (default: current directory)',
+      '  --policy <path>    Path to a custom policy JSON file',
+      '  -h, --help         Show help',
+      '',
+      'Exit codes:',
+      '  0  Policy allowed (or approved) and wrapped command exited 0',
+      '  1  Policy blocked/rejected (or wrapped command exited 1)',
+      '  2  Invalid flags, invalid policy JSON/schema, missing command, or non-Git directory',
+    ].join('\n');
+  }
+
   if (command === 'hook') {
     return [
-      `diff-veto v${version} — pre-write / pre-execution tool hook adapters`,
+      `diff-veto v${version} - pre-write / pre-execution tool hook adapters`,
       '',
       'Usage:',
       '  diff-veto hook claude-code [--dir <path>] [--policy <path>]',
@@ -288,7 +385,7 @@ export function getHelpText(version, command = 'help') {
 
   if (command === 'install-hook') {
     return [
-      `diff-veto v${version} — install Git pre-commit hook`,
+      `diff-veto v${version} - install Git pre-commit hook`,
       '',
       'Usage:',
       '  diff-veto install-hook [--dir <path>]',
@@ -301,7 +398,7 @@ export function getHelpText(version, command = 'help') {
 
   if (command === 'checkpoint') {
     return [
-      `diff-veto v${version} — create a non-destructive Git snapshot checkpoint`,
+      `diff-veto v${version} - create a non-destructive Git snapshot checkpoint`,
       '',
       'Usage:',
       '  diff-veto checkpoint [--dir <path>] [--reason "<intent>"] [--agent "<name>"]',
@@ -316,7 +413,7 @@ export function getHelpText(version, command = 'help') {
 
   if (command === 'rollback') {
     return [
-      `diff-veto v${version} — restore working tree or a single file to a checkpoint`,
+      `diff-veto v${version} - restore working tree or a single file to a checkpoint`,
       '',
       'Usage:',
       '  diff-veto rollback <checkpoint-id> [--file <path>] [--dir <path>]',
@@ -330,7 +427,7 @@ export function getHelpText(version, command = 'help') {
 
   if (command === 'explain') {
     return [
-      `diff-veto v${version} — inspect recorded diff-veto audit timeline entries`,
+      `diff-veto v${version} - inspect recorded diff-veto audit timeline entries`,
       '',
       'Usage:',
       '  diff-veto explain [id] [--dir <path>] [--json]',
@@ -343,11 +440,12 @@ export function getHelpText(version, command = 'help') {
   }
 
   return [
-    `diff-veto v${version} — Git diff risk firewall and policy gate`,
+    `diff-veto v${version} - Git diff risk firewall and policy gate`,
     '',
     'Usage:',
     '  diff-veto init [--dir <path>] [--force]',
     '  diff-veto check [--dir <path>] [--policy <path>] [--json] [--strict] [--non-interactive] [--allow-override]',
+    '  diff-veto run --reason "<why>" [--agent "<name>"] [--auto-rollback] [--strict] [--non-interactive] [--allow-override] [--dir <path>] [--policy <path>] -- <command...>',
     '  diff-veto hook claude-code [--dir <path>] [--policy <path>]',
     '  diff-veto install-hook [--dir <path>]',
     '  diff-veto checkpoint [--dir <path>] [--reason "<intent>"] [--agent "<name>"]',
@@ -359,6 +457,7 @@ export function getHelpText(version, command = 'help') {
     'Commands:',
     '  init          Create a default diff-veto.json policy file and ignore .diff-veto/',
     '  check         Inspect staged, unstaged, and untracked Git changes against policy',
+    '  run           Checkpoint, run a command/agent, evaluate diffs, and optionally roll back',
     '  hook          Evaluate AI agent tool-call JSON payloads before disk writes',
     '  install-hook  Install a portable Git pre-commit hook (backing up any existing hook)',
     '  checkpoint    Snapshot tracked + untracked files under refs/diff-veto/<id>',

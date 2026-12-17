@@ -54,6 +54,13 @@ function formatFindingLocation(finding) {
   return 'limits';
 }
 
+/**
+ * Format a `diff-veto check` report for stdout.
+ *
+ * @param {object} report
+ * @param {{ json?: boolean, color?: boolean }} [options]
+ * @returns {string}
+ */
 export function formatCheckReport(report, { json = false, color = false } = {}) {
   if (json) {
     return JSON.stringify(report, null, 2);
@@ -103,6 +110,13 @@ export function formatCheckReport(report, { json = false, color = false } = {}) 
   return lines.join('\n');
 }
 
+/**
+ * Format the outcome of an interactive approval prompt.
+ *
+ * @param {{ approved: boolean, note: string, overridden: boolean }} result
+ * @param {{ color?: boolean }} [options]
+ * @returns {string}
+ */
 export function formatApprovalOutcome(result, { color = false } = {}) {
   const lines = [];
   if (result.approved) {
@@ -119,6 +133,12 @@ export function formatApprovalOutcome(result, { color = false } = {}) {
   return lines.join('\n');
 }
 
+/**
+ * Format a `diff-veto init` result for stdout.
+ *
+ * @param {{ policyPath: string, overwritten: boolean, gitignoreUpdated?: boolean }} result
+ * @returns {string}
+ */
 export function formatInitReport(result) {
   const action = result.overwritten ? 'Overwrote' : 'Created';
   const lines = [`${action} policy file: ${result.policyPath}`];
@@ -128,6 +148,12 @@ export function formatInitReport(result) {
   return lines.join('\n');
 }
 
+/**
+ * Format a `diff-veto install-hook` result for stdout.
+ *
+ * @param {{ hookPath: string, backupPath: string | null }} result
+ * @returns {string}
+ */
 export function formatInstallHookReport(result) {
   const lines = [];
   if (result.backupPath) {
@@ -137,6 +163,17 @@ export function formatInstallHookReport(result) {
   return lines.join('\n');
 }
 
+/**
+ * Format a `diff-veto checkpoint` result for stdout.
+ *
+ * @param {{
+ *   checkpointId: string,
+ *   ref: string,
+ *   reason: string | null,
+ *   agent: string | null
+ * }} result
+ * @returns {string}
+ */
 export function formatCheckpointReport(result) {
   const lines = [
     `Created checkpoint: ${result.checkpointId}`,
@@ -152,6 +189,19 @@ export function formatCheckpointReport(result) {
   return lines.join('\n');
 }
 
+/**
+ * Format a `diff-veto rollback` result for stdout.
+ *
+ * @param {{
+ *   checkpointId: string,
+ *   mode: 'file' | 'full',
+ *   file: string | null,
+ *   fileAction: 'restored' | 'removed' | null,
+ *   restoredFiles: string[],
+ *   removedFiles: string[]
+ * }} result
+ * @returns {string}
+ */
 export function formatRollbackReport(result) {
   if (result.mode === 'file') {
     if (result.fileAction === 'restored') {
@@ -167,6 +217,13 @@ export function formatRollbackReport(result) {
   ].join('\n');
 }
 
+/**
+ * Format a `diff-veto explain` timeline report for stdout.
+ *
+ * @param {object | null} entry
+ * @param {{ json?: boolean, color?: boolean }} [options]
+ * @returns {string}
+ */
 export function formatExplainReport(entry, { json = false, color = false } = {}) {
   if (json) {
     return JSON.stringify(entry, null, 2);
@@ -190,6 +247,9 @@ export function formatExplainReport(entry, { json = false, color = false } = {})
   }
   if (entry.decision) {
     lines.push(`Decision:   ${entry.decision}`);
+  }
+  if (typeof entry.rolledBack === 'boolean') {
+    lines.push(`Rolled back:${entry.rolledBack ? ' yes' : ' no'}`);
   }
   if (entry.approvalNote) {
     lines.push(`Note:       ${redactSecrets(entry.approvalNote)}`);
@@ -230,6 +290,12 @@ export function formatExplainReport(entry, { json = false, color = false } = {})
   return lines.join('\n');
 }
 
+/**
+ * Format an error message for stderr.
+ *
+ * @param {unknown} err
+ * @returns {string}
+ */
 export function formatError(err) {
   const message = err instanceof Error ? err.message : String(err);
   return `Error: ${redactSecrets(message)}`;
