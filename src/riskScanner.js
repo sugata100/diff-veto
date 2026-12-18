@@ -1,6 +1,11 @@
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
-import { analyzeAstDiff, AST_RULES, detectAstLanguage } from './astAnalyzer.js';
+import {
+  analyzeAstDiff,
+  AST_RULES,
+  detectAstLanguage,
+  extractChangedSymbols,
+} from './astAnalyzer.js';
 import { findPackageJsonDependencyRanges } from './diffParser.js';
 import { execGit } from './git.js';
 import { matchAnyGlob, normalizePath } from './glob.js';
@@ -506,20 +511,10 @@ async function readCurrentFileContent(repoRoot, fileEntry) {
 
 /**
  * Run AST semantic diff analysis across changed JS/TS files in a Git repository.
- * Retrieves `oldContent` from `git show HEAD:<filePath>` for tracked files (or `''` for untracked/new)
- * and `newContent` from the working tree or staged index. Fails safely on deleted/binary/unsupported files.
  *
  * @param {{
  *   repoRoot: string,
- *   files?: Array<{
- *     path: string,
- *     origPath?: string | null,
- *     indexStatus?: string,
- *     worktreeStatus?: string,
- *     staged?: boolean,
- *     untracked?: boolean,
- *     binary?: boolean
- *   }>,
+ *   files?: Array<object>,
  *   policy?: { disabledRules?: string[] }
  * }} options
  */
@@ -603,6 +598,60 @@ export async function scanAstDiffs({ repoRoot, files = [], policy = {} } = {}) {
   }
 
   return findings;
+}
+
+/**
+ * Extract modified, added, or deleted function/method symbols across changed JS/TS files
+ * for frozen-symbol contract verification.
+ *
+ * @param {{
+ *   repoRoot: string,
+ *   files?: Array<object>
+ * }} options
+ * @returns {Promise<Array<{ symbol: string, filePath: string, line: number, changeType: string }>>}
+ */
+export async function scanChangedSymbols({ repoRoot, files = [] } = {}) {
+  if (!repoRoot || !Array.isArray(files) || files.length === 0) {
+    return [];
+  }
+
+  const changed = [];
+
+  for (const fileEntry of files) {
+    if (!fileEntry || !fileEntry.path || fileEntry.binary) {
+      continue;
+    }
+
+    const posixPath = normalizePath(fileEntry.path);
+    if (!detectAstLanguage(posixPath)) {
+      continue;
+    }
+
+    const isNewlyCreated = fileEntry.untracked || fileEntry.indexStatus === 'A';
+    const headLookupPath = normalizePath(fileEntry.origPath || posixPath);
+    const oldContent = isNewlyCreated
+      ? ''
+      : await readHeadFileContent(repoRoot, headLookupPath);
+    const newContent = await readCurrentFileContent(repoRoot, {
+      ...fileEntry,
+      path: posixPath,
+    });
+
+    try {
+      const res = await extractChangedSymbols({
+        filePath: posixPath,
+        oldContent,
+        newContent: newContent ?? '',
+      });
+      if (res.supported && res.symbols.length > 0) {
+        changed.push(...res.symbols);
+      }
+    } catch {
+      continue;
+    }
+  }
+
+  return changed;
 }
 
 /**

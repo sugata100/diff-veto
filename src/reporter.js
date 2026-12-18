@@ -55,6 +55,28 @@ function formatFindingLocation(finding) {
   return 'limits';
 }
 
+function appendFindingsLines(lines, findings, color) {
+  for (const finding of findings) {
+    const tag = formatSeverityTag(finding.severity, color);
+    const location = formatFindingLocation(finding);
+    const symbolSuffix = finding.symbol ? ` [${redactSecrets(finding.symbol)}]` : '';
+    const meta = finding.pattern
+      ? `(${finding.ruleId}: "${finding.pattern}")`
+      : `(${finding.ruleId})`;
+
+    lines.push(`  ${tag} ${location}${symbolSuffix} ${paint(meta, ANSI.dim, color)}`);
+    lines.push(`            ${redactSecrets(finding.message || '')}`);
+    if (finding.remediation) {
+      lines.push(
+        `            ${paint(`Remediation: ${redactSecrets(finding.remediation)}`, ANSI.dim, color)}`,
+      );
+    }
+    if (finding.snippet) {
+      lines.push(`            ${paint(`> ${redactSecrets(finding.snippet)}`, ANSI.dim, color)}`);
+    }
+  }
+}
+
 /**
  * Format a `diff-veto check` report for stdout.
  *
@@ -77,6 +99,14 @@ export function formatCheckReport(report, { json = false, color = false } = {}) 
       ? `Policy:     ${report.policyPath}`
       : 'Policy:     built-in defaults (run "diff-veto init" to customize)',
   );
+  if (report.contract) {
+    const statusLabel = report.contract.ok
+      ? paint('PASS', ANSI.green, color)
+      : paint('FAIL', ANSI.red, color);
+    lines.push(
+      `Contract:   ${redactSecrets(report.contract.taskId)} (${statusLabel}, drift: ${report.contract.driftScore})`,
+    );
+  }
   lines.push('');
   lines.push(`Status:  ${formatRiskBadge(report.risk, color, Boolean(report.strict))}`);
   lines.push(
@@ -93,24 +123,114 @@ export function formatCheckReport(report, { json = false, color = false } = {}) 
 
   lines.push('');
   lines.push(paint(`Findings (${report.findings.length}):`, ANSI.bold, color));
+  appendFindingsLines(lines, report.findings, color);
 
-  for (const finding of report.findings) {
-    const tag = formatSeverityTag(finding.severity, color);
-    const location = formatFindingLocation(finding);
-    const symbolSuffix = finding.symbol ? ` [${redactSecrets(finding.symbol)}]` : '';
-    const meta = finding.pattern
-      ? `(${finding.ruleId}: "${finding.pattern}")`
-      : `(${finding.ruleId})`;
+  return lines.join('\n');
+}
 
-    lines.push(`  ${tag} ${location}${symbolSuffix} ${paint(meta, ANSI.dim, color)}`);
-    lines.push(`            ${redactSecrets(finding.message || '')}`);
-    if (finding.remediation) {
-      lines.push(`            ${paint(`Remediation: ${redactSecrets(finding.remediation)}`, ANSI.dim, color)}`);
-    }
-    if (finding.snippet) {
-      lines.push(`            ${paint(`> ${redactSecrets(finding.snippet)}`, ANSI.dim, color)}`);
-    }
+/**
+ * Format a `diff-veto contract init` result for stdout.
+ *
+ * @param {{ contractPath: string, contract: object, overwritten: boolean }} result
+ * @param {{ json?: boolean }} [options]
+ * @returns {string}
+ */
+export function formatContractInitReport(result, { json = false } = {}) {
+  if (json) {
+    return JSON.stringify(
+      {
+        created: true,
+        overwritten: result.overwritten,
+        contractPath: result.contractPath,
+        contract: result.contract,
+      },
+      null,
+      2,
+    );
   }
+
+  const action = result.overwritten ? 'Overwrote' : 'Created';
+  return [
+    `${action} execution contract: ${result.contractPath}`,
+    `Task ID: ${redactSecrets(result.contract.taskId)}`,
+    `Goal:    ${redactSecrets(result.contract.goal)}`,
+  ].join('\n');
+}
+
+/**
+ * Format a `diff-veto contract status` result for stdout.
+ *
+ * @param {{ active: boolean, contractPath: string | null, contract: object | null }} result
+ * @param {{ json?: boolean, color?: boolean }} [options]
+ * @returns {string}
+ */
+export function formatContractStatusReport(result, { json = false, color = false } = {}) {
+  if (json) {
+    return JSON.stringify(result, null, 2);
+  }
+
+  if (!result.active || !result.contract) {
+    return 'No active execution contract found (.diff-veto/contract.json). Run "diff-veto contract init" to create one.';
+  }
+
+  const { contract } = result;
+  const lines = [
+    paint('Active Execution Contract', ANSI.bold, color),
+    `Path:                  ${result.contractPath}`,
+    `Schema Version:        ${contract.schemaVersion}`,
+    `Task ID:               ${redactSecrets(contract.taskId)}`,
+    `Goal:                  ${redactSecrets(contract.goal)}`,
+    `Created At:            ${contract.createdAt}`,
+    `Allow Locked Override: ${contract.allowLockedOverride ? 'yes' : 'no'}`,
+    `Allowed Files:         ${contract.allowedFiles.length > 0 ? contract.allowedFiles.join(', ') : '(unrestricted)'}`,
+    `Frozen Symbols:        ${contract.frozenSymbols.length > 0 ? contract.frozenSymbols.join(', ') : '(none)'}`,
+    `Limits:                files <= ${contract.limits.maxFilesChanged}, lines <= ${contract.limits.maxLinesChanged}, deleted <= ${contract.limits.maxLinesDeleted}, deletionRatio <= ${contract.limits.maxDeletionRatio}`,
+  ];
+
+  return lines.join('\n');
+}
+
+/**
+ * Format a `diff-veto contract verify` result for stdout.
+ *
+ * @param {object} report
+ * @param {{ json?: boolean, color?: boolean }} [options]
+ * @returns {string}
+ */
+export function formatContractVerifyReport(report, { json = false, color = false } = {}) {
+  if (json) {
+    return JSON.stringify(report, null, 2);
+  }
+
+  const badge = report.ok
+    ? paint('PASS (WITHIN CONTRACT)', ANSI.green, color)
+    : paint('FAIL (CONTRACT VIOLATION)', ANSI.red, color);
+
+  const cur = report.blastRadius.current;
+  const lim = report.blastRadius.limits;
+
+  const lines = [
+    paint(`diff-veto v${report.version} - contract verify`, ANSI.bold, color),
+    `Repository:   ${report.repoRoot}`,
+    `Contract:     ${report.contractPath}`,
+    `Task ID:      ${redactSecrets(report.taskId)}`,
+    `Goal:         ${redactSecrets(report.goal)}`,
+    '',
+    `Status:       ${badge}`,
+    `Drift Score:  ${report.driftScore}`,
+    `Zones:        locked=${report.zoneSummary.locked.length}, guarded=${report.zoneSummary.guarded.length}, sandbox=${report.zoneSummary.sandbox.length}, standard=${report.zoneSummary.standard.length}`,
+    `Blast Radius: files=${cur.filesChanged}/${lim.maxFilesChanged}, lines=${cur.linesChanged}/${lim.maxLinesChanged}, deleted=${cur.linesDeleted}/${lim.maxLinesDeleted}, deletionRatio=${cur.deletionRatio}/${lim.maxDeletionRatio}`,
+  ];
+
+  if (report.violations.length === 0) {
+    lines.push('');
+    lines.push(paint('No contract violations found.', ANSI.green, color));
+    return lines.join('\n');
+  }
+
+  lines.push('');
+  lines.push(paint(`Violations (${report.violations.length}):`, ANSI.bold, color));
+  appendFindingsLines(lines, report.violations, color);
 
   return lines.join('\n');
 }
@@ -281,19 +401,7 @@ export function formatExplainReport(entry, { json = false, color = false } = {})
     lines.push('Findings: none');
   } else {
     lines.push(paint(`Findings (${findings.length}):`, ANSI.bold, color));
-    for (const finding of findings) {
-      const tag = formatSeverityTag(finding.severity || 'MEDIUM', color);
-      const location = formatFindingLocation(finding);
-      const symbolSuffix = finding.symbol ? ` [${redactSecrets(finding.symbol)}]` : '';
-      lines.push(`  ${tag} ${location}${symbolSuffix} (${finding.ruleId})`);
-      lines.push(`            ${redactSecrets(finding.message || '')}`);
-      if (finding.remediation) {
-        lines.push(`            ${paint(`Remediation: ${redactSecrets(finding.remediation)}`, ANSI.dim, color)}`);
-      }
-      if (finding.snippet) {
-        lines.push(`            ${paint(`> ${redactSecrets(finding.snippet)}`, ANSI.dim, color)}`);
-      }
-    }
+    appendFindingsLines(lines, findings, color);
   }
 
   return lines.join('\n');

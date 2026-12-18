@@ -27,21 +27,23 @@ const EXTENSION_TO_LANGUAGE = new Map([
 
 const GRAMMAR_CANDIDATES = Object.freeze({
   javascript: Object.freeze([
-    'tree-sitter-wasms/out/tree-sitter-javascript.wasm',
     'tree-sitter-javascript/tree-sitter-javascript.wasm',
+    'tree-sitter-wasms/out/tree-sitter-javascript.wasm',
     '@vscode/tree-sitter-wasm/wasm/tree-sitter-javascript.wasm',
   ]),
   typescript: Object.freeze([
-    'tree-sitter-wasms/out/tree-sitter-typescript.wasm',
     'tree-sitter-typescript/tree-sitter-typescript.wasm',
+    'tree-sitter-wasms/out/tree-sitter-typescript.wasm',
     '@vscode/tree-sitter-wasm/wasm/tree-sitter-typescript.wasm',
   ]),
   tsx: Object.freeze([
-    'tree-sitter-wasms/out/tree-sitter-tsx.wasm',
     'tree-sitter-typescript/tree-sitter-tsx.wasm',
+    'tree-sitter-wasms/out/tree-sitter-tsx.wasm',
     '@vscode/tree-sitter-wasm/wasm/tree-sitter-tsx.wasm',
   ]),
 });
+
+const MAX_AST_SOURCE_BYTES = 512 * 1024;
 
 const AST_TEST_FILE_GLOBS = Object.freeze([
   '**/*.test.*',
@@ -144,14 +146,6 @@ export function detectAstLanguage(filePath) {
 
 /**
  * Return diagnostic counts confirming WASM tree lifecycle cleanup.
- *
- * @returns {{
- *   initialized: boolean,
- *   cachedLanguages: string[],
- *   treesCreated: number,
- *   treesDeleted: number,
- *   activeTrees: number
- * }}
  */
 export function getAstAnalyzerStats() {
   return {
@@ -161,6 +155,23 @@ export function getAstAnalyzerStats() {
     treesDeleted: runtimeStats.treesDeleted,
     activeTrees: runtimeStats.treesCreated - runtimeStats.treesDeleted,
   };
+}
+
+/**
+ * Dispose cached WASM parser instances and clear language cache (useful in low-RAM test runners).
+ */
+export function resetAstAnalyzerCache() {
+  for (const parser of parserInstances.values()) {
+    try {
+      if (typeof parser?.delete === 'function') {
+        parser.delete();
+      }
+    } catch {
+      // Ignore cleanup errors
+    }
+  }
+  parserInstances.clear();
+  languagePromises.clear();
 }
 
 function resolveGrammarWasmPath(language) {
@@ -228,6 +239,13 @@ function containsNullByte(text) {
     }
   }
   return false;
+}
+
+function exceedsMaxSourceBytes(oldText, newText) {
+  return (
+    Buffer.byteLength(oldText, 'utf8') > MAX_AST_SOURCE_BYTES ||
+    Buffer.byteLength(newText, 'utf8') > MAX_AST_SOURCE_BYTES
+  );
 }
 
 function isTestFilePath(filePath) {
@@ -327,7 +345,7 @@ function classifyTestCallExpression(callNode) {
 
   let kind = null;
   let skipped = false;
-  let calleeLabel = fnNode.text;
+  const calleeLabel = fnNode.text;
 
   if (fnNode.type === 'identifier') {
     const name = fnNode.text;
@@ -522,6 +540,24 @@ function collectScopes(rootNode) {
   return scopes;
 }
 
+function serializeAstTokens(node) {
+  const tokens = [];
+  const visit = (curr) => {
+    if (!curr || curr.type === 'comment') {
+      return;
+    }
+    if (curr.childCount === 0) {
+      tokens.push(`${curr.type}:${curr.text}`);
+      return;
+    }
+    for (let i = 0; i < curr.childCount; i += 1) {
+      visit(curr.child(i));
+    }
+  };
+  visit(node);
+  return tokens.join('\u0000');
+}
+
 function walkScopeNodes(bodyNode, callback) {
   if (!bodyNode) {
     return;
@@ -545,7 +581,11 @@ function checkEarlyExitInSubtree(node) {
   if (node.type === 'return_statement' || node.type === 'throw_statement') {
     return true;
   }
-  if (FUNCTION_LIKE_TYPES.has(node.type) || node.type === 'class' || node.type === 'class_declaration') {
+  if (
+    FUNCTION_LIKE_TYPES.has(node.type) ||
+    node.type === 'class' ||
+    node.type === 'class_declaration'
+  ) {
     return false;
   }
   for (const child of node.namedChildren) {
@@ -799,8 +839,6 @@ function detectDeletedGuards({ filePath, beforeScope, afterScope }) {
       continue;
     }
 
-    // If net guard count and security guard count were preserved and an equivalent unmatched
-    // guard still exists (e.g., renamed local variable inside the same guard), skip false positive.
     if (afterGuards.length >= beforeGuards.length && afterSecCount >= beforeSecCount) {
       const equivalentAfterIdx = afterGuards.findIndex((candidate, ai) => {
         if (matchedAfter.has(ai)) {
@@ -870,7 +908,11 @@ function isConsoleLogOrWarnStatement(stmtNode) {
   if (!obj || !prop) {
     return false;
   }
-  return obj.type === 'identifier' && obj.text === 'console' && (prop.text === 'log' || prop.text === 'warn');
+  return (
+    obj.type === 'identifier' &&
+    obj.text === 'console' &&
+    (prop.text === 'log' || prop.text === 'warn')
+  );
 }
 
 function classifyCatchClause(catchNode) {
@@ -914,7 +956,6 @@ function detectErrorHandlingRegressions({ filePath, beforeScope, afterScope }) {
     ? extractTryAndCatchForScope(beforeScope)
     : { tryStatements: [], catchClauses: [] };
 
-  // 1. AST_TRY_CATCH_REMOVED (matched existing scope where try_statement count decreased)
   if (beforeScope && afterData.tryStatements.length < beforeData.tryStatements.length) {
     const remainingAfter = [...afterData.tryStatements];
     const unmatchedBefore = [];
@@ -949,7 +990,6 @@ function detectErrorHandlingRegressions({ filePath, beforeScope, afterScope }) {
     }
   }
 
-  // 2. AST_CATCH_SWALLOWED: empty catch blocks newly introduced in afterTree
   const beforeEmptyCount = beforeData.catchClauses.filter((c) => c.kind === 'empty').length;
   const afterEmptyCatches = afterData.catchClauses.filter((c) => c.kind === 'empty');
 
@@ -969,7 +1009,6 @@ function detectErrorHandlingRegressions({ filePath, beforeScope, afterScope }) {
     }
   }
 
-  // 3. AST_CATCH_SWALLOWED: handled catch downgraded to console.log/console.warn only
   if (beforeScope) {
     const beforeHandledCount = beforeData.catchClauses.filter((c) => c.kind === 'handled').length;
     const afterHandledCount = afterData.catchClauses.filter((c) => c.kind === 'handled').length;
@@ -1142,7 +1181,6 @@ function detectTestRegressions({ filePath, beforeRoot, afterRoot }) {
   const unmatchedActiveBefore = [];
 
   const findAfterMatch = (beforeBlock) => {
-    // 1. Exact fullTitle + kind match
     for (let i = 0; i < afterBlocks.length; i += 1) {
       if (matchedAfterIndices.has(i)) {
         continue;
@@ -1154,7 +1192,6 @@ function detectTestRegressions({ filePath, beforeRoot, afterRoot }) {
         return i;
       }
     }
-    // 2. Fallback to base title + kind match (e.g. test moved inside/outside describe)
     for (let i = 0; i < afterBlocks.length; i += 1) {
       if (matchedAfterIndices.has(i)) {
         continue;
@@ -1189,8 +1226,6 @@ function detectTestRegressions({ filePath, beforeRoot, afterRoot }) {
     }
   }
 
-  // Pair remaining unmatched active blocks by kind if net active count did not decrease (benign rename),
-  // otherwise flag deleted / commented-out tests as AST_TEST_SKIPPED.
   for (const kind of ['suite', 'test']) {
     const missingOfKind = unmatchedActiveBefore.filter((b) => b.kind === kind);
     if (missingOfKind.length === 0) {
@@ -1230,7 +1265,6 @@ function detectTestRegressions({ filePath, beforeRoot, afterRoot }) {
     }
   }
 
-  // Check AST_ASSERTION_WEAKENED inside matched active test blocks
   for (const { beforeBlock, afterBlock } of matchedPairs) {
     if (beforeBlock.kind !== 'test' || beforeBlock.skipped || afterBlock.skipped) {
       continue;
@@ -1258,10 +1292,9 @@ function detectTestRegressions({ filePath, beforeRoot, afterRoot }) {
       afterStats.anythingMatchers.length > beforeStats.anythingMatchers.length;
 
     if (replacedStrictWithLoose || introducedAnything) {
-      const looseExample =
-        introducedAnything
-          ? afterStats.anythingMatchers[afterStats.anythingMatchers.length - 1]
-          : afterStats.looseMatchers[afterStats.looseMatchers.length - 1];
+      const looseExample = introducedAnything
+        ? afterStats.anythingMatchers[afterStats.anythingMatchers.length - 1]
+        : afterStats.looseMatchers[afterStats.looseMatchers.length - 1];
       const strictExample = beforeStats.strictMatchers[0]?.name || 'strict matcher';
 
       findings.push({
@@ -1287,19 +1320,6 @@ function detectTestRegressions({ filePath, beforeRoot, afterRoot }) {
  *   oldContent?: string | null,
  *   newContent?: string | null
  * }} input
- * @returns {Promise<{
- *   supported: boolean,
- *   language: 'javascript' | 'typescript' | 'tsx' | null,
- *   findings: Array<{
- *     ruleId: 'AST_GUARD_DELETED' | 'AST_TRY_CATCH_REMOVED' | 'AST_CATCH_SWALLOWED' | 'AST_ASSERTION_WEAKENED' | 'AST_TEST_SKIPPED',
- *     severity: 'warn' | 'block',
- *     filePath: string,
- *     line: number,
- *     symbol: string,
- *     message: string,
- *     remediation: string
- *   }>
- * }>}
  */
 export async function analyzeAstDiff({ filePath, oldContent = '', newContent = '' } = {}) {
   const normalizedFilePath = normalizePath(filePath || '');
@@ -1313,7 +1333,6 @@ export async function analyzeAstDiff({ filePath, oldContent = '', newContent = '
     };
   }
 
-  // Fail safely on deleted files (newContent is null/undefined) or binary payloads
   if (newContent === null || newContent === undefined) {
     return {
       supported: true,
@@ -1326,6 +1345,14 @@ export async function analyzeAstDiff({ filePath, oldContent = '', newContent = '
   const safeNew = typeof newContent === 'string' ? newContent : '';
 
   if (containsNullByte(safeOld) || containsNullByte(safeNew)) {
+    return {
+      supported: false,
+      language: null,
+      findings: [],
+    };
+  }
+
+  if (exceedsMaxSourceBytes(safeOld, safeNew)) {
     return {
       supported: false,
       language: null,
@@ -1405,6 +1432,116 @@ export async function analyzeAstDiff({ filePath, oldContent = '', newContent = '
       supported: true,
       language,
       findings,
+    };
+  } finally {
+    if (beforeTree) {
+      beforeTree.delete();
+      runtimeStats.treesDeleted += 1;
+    }
+    if (afterTree) {
+      afterTree.delete();
+      runtimeStats.treesDeleted += 1;
+    }
+  }
+}
+
+/**
+ * Extract named functions, methods, and assigned arrow functions whose AST tokens
+ * were modified, added, or deleted between `oldContent` and `newContent`.
+ * Ignores whitespace-only and comment-only formatting shifts.
+ *
+ * @param {{
+ *   filePath: string,
+ *   oldContent?: string | null,
+ *   newContent?: string | null
+ * }} input
+ * @returns {Promise<{
+ *   supported: boolean,
+ *   language: 'javascript' | 'typescript' | 'tsx' | null,
+ *   symbols: Array<{ symbol: string, filePath: string, line: number, changeType: 'modified' | 'added' | 'deleted' }>
+ * }>}
+ */
+export async function extractChangedSymbols({ filePath, oldContent = '', newContent = '' } = {}) {
+  const normalizedFilePath = normalizePath(filePath || '');
+  const language = detectAstLanguage(normalizedFilePath);
+
+  if (!language) {
+    return { supported: false, language: null, symbols: [] };
+  }
+
+  const safeOld = typeof oldContent === 'string' ? oldContent : '';
+  const safeNew = typeof newContent === 'string' ? newContent : '';
+
+  if (containsNullByte(safeOld) || containsNullByte(safeNew)) {
+    return { supported: false, language: null, symbols: [] };
+  }
+
+  if (exceedsMaxSourceBytes(safeOld, safeNew)) {
+    return { supported: false, language: null, symbols: [] };
+  }
+
+  if (safeOld === safeNew) {
+    return { supported: true, language, symbols: [] };
+  }
+
+  const parser = await getParser(language);
+  let beforeTree = null;
+  let afterTree = null;
+
+  try {
+    if (safeOld.length > 0) {
+      beforeTree = parser.parse(safeOld);
+      runtimeStats.treesCreated += 1;
+    }
+    if (safeNew.length > 0) {
+      afterTree = parser.parse(safeNew);
+      runtimeStats.treesCreated += 1;
+    }
+
+    const beforeScopes = beforeTree ? collectScopes(beforeTree.rootNode) : new Map();
+    const afterScopes = afterTree ? collectScopes(afterTree.rootNode) : new Map();
+    const symbols = [];
+
+    for (const [scopeKey, beforeScope] of beforeScopes.entries()) {
+      if (beforeScope.symbol === '<top-level>') {
+        continue;
+      }
+      const afterScope = afterScopes.get(scopeKey);
+      if (!afterScope) {
+        symbols.push({
+          symbol: beforeScope.symbol,
+          filePath: normalizedFilePath,
+          line: beforeScope.node.startPosition.row + 1,
+          changeType: 'deleted',
+        });
+      } else if (serializeAstTokens(beforeScope.node) !== serializeAstTokens(afterScope.node)) {
+        symbols.push({
+          symbol: afterScope.symbol,
+          filePath: normalizedFilePath,
+          line: afterScope.node.startPosition.row + 1,
+          changeType: 'modified',
+        });
+      }
+    }
+
+    for (const [scopeKey, afterScope] of afterScopes.entries()) {
+      if (afterScope.symbol === '<top-level>') {
+        continue;
+      }
+      if (!beforeScopes.has(scopeKey)) {
+        symbols.push({
+          symbol: afterScope.symbol,
+          filePath: normalizedFilePath,
+          line: afterScope.node.startPosition.row + 1,
+          changeType: 'added',
+        });
+      }
+    }
+
+    return {
+      supported: true,
+      language,
+      symbols,
     };
   } finally {
     if (beforeTree) {
