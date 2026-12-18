@@ -1,4 +1,8 @@
+import { readFile } from 'node:fs/promises';
+import path from 'node:path';
+import { analyzeAstDiff, AST_RULES, detectAstLanguage } from './astAnalyzer.js';
 import { findPackageJsonDependencyRanges } from './diffParser.js';
+import { execGit } from './git.js';
 import { matchAnyGlob, normalizePath } from './glob.js';
 
 const TEST_FILE_GLOBS = [
@@ -49,6 +53,7 @@ export const SCANNER_RULES = Object.freeze([
   'shortcut-dependency-change',
   'shortcut-type-suppression',
   'shortcut-empty-catch',
+  ...AST_RULES,
 ]);
 
 const EVAL_RE = /\beval\s*\(|\bnew\s+Function\s*\(/;
@@ -202,7 +207,7 @@ function buildRemovedDependencyEntrySet(removedLines) {
   for (const entry of removedLines) {
     const kv = JSON_KV_LINE_RE.exec(entry.text);
     if (kv) {
-      set.add(`${kv[1]}\0${kv[2]}`);
+      set.add(`${kv[1]}\u0000${kv[2]}`);
     }
   }
   return set;
@@ -234,17 +239,6 @@ function makeFinding({ file, line, ruleId, severity, message, text, changeType }
  *   removed: Array<{ line: number, text: string }>
  * }>} diffs
  * @param {{ disabledRules?: string[] }} [policy]
- * @returns {Array<{
- *   ruleId: string,
- *   severity: 'BLOCKED' | 'HIGH' | 'MEDIUM',
- *   category: 'diff',
- *   file: string,
- *   line: number,
- *   pattern: null,
- *   message: string,
- *   snippet: string,
- *   details: { changeType: 'added' | 'removed' }
- * }>}
  */
 export function scanDiffs(diffs, policy = {}) {
   const disabled = new Set(Array.isArray(policy?.disabledRules) ? policy.disabledRules : []);
@@ -385,7 +379,7 @@ export function scanDiffs(diffs, policy = {}) {
           if (innerKv) {
             const depKey = innerKv[1];
             const depVal = innerKv[2];
-            if (!removedDepSet.has(`${depKey}\0${depVal}`)) {
+            if (!removedDepSet.has(`${depKey}\u0000${depVal}`)) {
               findings.push(
                 makeFinding({
                   file,
@@ -407,7 +401,7 @@ export function scanDiffs(diffs, policy = {}) {
             if (kv && kv[1] !== 'dependencies' && kv[1] !== 'devDependencies') {
               const depKey = kv[1];
               const depVal = kv[2];
-              if (!removedDepSet.has(`${depKey}\0${depVal}`)) {
+              if (!removedDepSet.has(`${depKey}\u0000${depVal}`)) {
                 findings.push(
                   makeFinding({
                     file,
@@ -477,4 +471,152 @@ export function scanDiffs(diffs, policy = {}) {
   }
 
   return findings;
+}
+
+async function readHeadFileContent(repoRoot, posixRelPath) {
+  try {
+    const res = await execGit(['show', `HEAD:${posixRelPath}`], { cwd: repoRoot });
+    return res.stdout;
+  } catch {
+    return '';
+  }
+}
+
+async function readCurrentFileContent(repoRoot, fileEntry) {
+  const absPath = path.join(repoRoot, ...fileEntry.path.split('/'));
+  try {
+    return await readFile(absPath, 'utf8');
+  } catch (err) {
+    if (err && err.code === 'ENOENT') {
+      if (fileEntry.worktreeStatus === 'D' || fileEntry.indexStatus === 'D') {
+        return null;
+      }
+      if (fileEntry.staged) {
+        try {
+          const res = await execGit(['show', `:${fileEntry.path}`], { cwd: repoRoot });
+          return res.stdout;
+        } catch {
+          return null;
+        }
+      }
+    }
+    return null;
+  }
+}
+
+/**
+ * Run AST semantic diff analysis across changed JS/TS files in a Git repository.
+ * Retrieves `oldContent` from `git show HEAD:<filePath>` for tracked files (or `''` for untracked/new)
+ * and `newContent` from the working tree or staged index. Fails safely on deleted/binary/unsupported files.
+ *
+ * @param {{
+ *   repoRoot: string,
+ *   files?: Array<{
+ *     path: string,
+ *     origPath?: string | null,
+ *     indexStatus?: string,
+ *     worktreeStatus?: string,
+ *     staged?: boolean,
+ *     untracked?: boolean,
+ *     binary?: boolean
+ *   }>,
+ *   policy?: { disabledRules?: string[] }
+ * }} options
+ */
+export async function scanAstDiffs({ repoRoot, files = [], policy = {} } = {}) {
+  if (!repoRoot || !Array.isArray(files) || files.length === 0) {
+    return [];
+  }
+
+  const disabled = new Set(Array.isArray(policy?.disabledRules) ? policy.disabledRules : []);
+  const allAstRulesDisabled = AST_RULES.every((ruleId) => disabled.has(ruleId));
+  if (allAstRulesDisabled) {
+    return [];
+  }
+
+  const findings = [];
+
+  for (const fileEntry of files) {
+    if (!fileEntry || !fileEntry.path || fileEntry.binary) {
+      continue;
+    }
+
+    const posixPath = normalizePath(fileEntry.path);
+    if (!detectAstLanguage(posixPath)) {
+      continue;
+    }
+
+    const newContent = await readCurrentFileContent(repoRoot, {
+      ...fileEntry,
+      path: posixPath,
+    });
+    if (newContent === null) {
+      continue;
+    }
+
+    const isNewlyCreated = fileEntry.untracked || fileEntry.indexStatus === 'A';
+    const headLookupPath = normalizePath(fileEntry.origPath || posixPath);
+    const oldContent = isNewlyCreated
+      ? ''
+      : await readHeadFileContent(repoRoot, headLookupPath);
+
+    let astResult;
+    try {
+      astResult = await analyzeAstDiff({
+        filePath: posixPath,
+        oldContent,
+        newContent,
+      });
+    } catch {
+      continue;
+    }
+
+    if (!astResult.supported || astResult.findings.length === 0) {
+      continue;
+    }
+
+    for (const astFinding of astResult.findings) {
+      if (disabled.has(astFinding.ruleId)) {
+        continue;
+      }
+
+      findings.push({
+        ruleId: astFinding.ruleId,
+        severity: astFinding.severity === 'block' ? 'HIGH' : 'MEDIUM',
+        astSeverity: astFinding.severity,
+        category: 'ast',
+        file: astFinding.filePath,
+        filePath: astFinding.filePath,
+        line: astFinding.line,
+        symbol: astFinding.symbol,
+        pattern: null,
+        message: redactSecrets(astFinding.message),
+        remediation: redactSecrets(astFinding.remediation),
+        snippet: '',
+        details: {
+          language: astResult.language,
+          symbol: astFinding.symbol,
+          astSeverity: astFinding.severity,
+        },
+      });
+    }
+  }
+
+  return findings;
+}
+
+/**
+ * Run both line-based diff risk scanning and Tree-sitter AST semantic diff analysis.
+ *
+ * @param {{
+ *   repoRoot: string,
+ *   diffs: Array<object>,
+ *   files: Array<object>,
+ *   policy?: { disabledRules?: string[] }
+ * }} options
+ */
+export async function scanRepositoryDiffs({ repoRoot, diffs = [], files = [], policy = {} } = {}) {
+  const lineFindings = scanDiffs(diffs, policy);
+  const astFindings = await scanAstDiffs({ repoRoot, files, policy });
+  return [...lineFindings, ...astFindings];
 }

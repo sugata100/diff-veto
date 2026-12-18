@@ -38,18 +38,19 @@ function formatSeverityTag(severity, color) {
   if (severity === 'BLOCKED') {
     return paint('[BLOCKED]', ANSI.red, color);
   }
-  if (severity === 'HIGH') {
+  if (severity === 'HIGH' || severity === 'block') {
     return paint('[HIGH]   ', ANSI.yellow, color);
   }
   return paint('[MEDIUM] ', ANSI.cyan, color);
 }
 
 function formatFindingLocation(finding) {
-  if (finding.file && typeof finding.line === 'number') {
-    return `${finding.file}:${finding.line}`;
+  const fileName = finding.file || finding.filePath;
+  if (fileName && typeof finding.line === 'number') {
+    return `${fileName}:${finding.line}`;
   }
-  if (finding.file) {
-    return finding.file;
+  if (fileName) {
+    return fileName;
   }
   return 'limits';
 }
@@ -96,12 +97,16 @@ export function formatCheckReport(report, { json = false, color = false } = {}) 
   for (const finding of report.findings) {
     const tag = formatSeverityTag(finding.severity, color);
     const location = formatFindingLocation(finding);
+    const symbolSuffix = finding.symbol ? ` [${redactSecrets(finding.symbol)}]` : '';
     const meta = finding.pattern
       ? `(${finding.ruleId}: "${finding.pattern}")`
       : `(${finding.ruleId})`;
 
-    lines.push(`  ${tag} ${location} ${paint(meta, ANSI.dim, color)}`);
+    lines.push(`  ${tag} ${location}${symbolSuffix} ${paint(meta, ANSI.dim, color)}`);
     lines.push(`            ${redactSecrets(finding.message || '')}`);
+    if (finding.remediation) {
+      lines.push(`            ${paint(`Remediation: ${redactSecrets(finding.remediation)}`, ANSI.dim, color)}`);
+    }
     if (finding.snippet) {
       lines.push(`            ${paint(`> ${redactSecrets(finding.snippet)}`, ANSI.dim, color)}`);
     }
@@ -279,8 +284,12 @@ export function formatExplainReport(entry, { json = false, color = false } = {})
     for (const finding of findings) {
       const tag = formatSeverityTag(finding.severity || 'MEDIUM', color);
       const location = formatFindingLocation(finding);
-      lines.push(`  ${tag} ${location} (${finding.ruleId})`);
+      const symbolSuffix = finding.symbol ? ` [${redactSecrets(finding.symbol)}]` : '';
+      lines.push(`  ${tag} ${location}${symbolSuffix} (${finding.ruleId})`);
       lines.push(`            ${redactSecrets(finding.message || '')}`);
+      if (finding.remediation) {
+        lines.push(`            ${paint(`Remediation: ${redactSecrets(finding.remediation)}`, ANSI.dim, color)}`);
+      }
       if (finding.snippet) {
         lines.push(`            ${paint(`> ${redactSecrets(finding.snippet)}`, ANSI.dim, color)}`);
       }

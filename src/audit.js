@@ -71,18 +71,25 @@ function sanitizeAuditFindings(findings) {
   if (!Array.isArray(findings)) {
     return [];
   }
-  return findings.map((finding) =>
-    redactDeep({
+  return findings.map((finding) => {
+    const entry = {
       ruleId: finding.ruleId ?? null,
       severity: finding.severity ?? null,
       category: finding.category ?? null,
-      file: finding.file ?? null,
+      file: finding.file ?? finding.filePath ?? null,
       line: typeof finding.line === 'number' ? finding.line : null,
       pattern: finding.pattern ?? null,
       message: finding.message ?? '',
       snippet: finding.snippet ?? '',
-    }),
-  );
+    };
+    if (typeof finding.symbol === 'string' && finding.symbol.length > 0) {
+      entry.symbol = finding.symbol;
+    }
+    if (typeof finding.remediation === 'string' && finding.remediation.length > 0) {
+      entry.remediation = finding.remediation;
+    }
+    return redactDeep(entry);
+  });
 }
 
 function sanitizeFiles(files) {
