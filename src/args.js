@@ -15,8 +15,28 @@ const VALID_COMMANDS = new Set([
   'checkpoint',
   'rollback',
   'explain',
+  'contract',
 ]);
 const VALID_HOOK_ADAPTERS = new Set(['claude-code']);
+const VALID_CONTRACT_SUBCOMMANDS = new Set(['init', 'status', 'verify']);
+
+function splitCsvValues(raw) {
+  return raw
+    .split(',')
+    .map((item) => item.trim())
+    .filter((item) => item.length > 0);
+}
+
+function parseNumberFlag(flag, raw, { integer = false } = {}) {
+  const num = Number(raw);
+  if (!Number.isFinite(num)) {
+    throw new CliArgsError(`Option ${flag} requires a numeric value (received "${raw}").`);
+  }
+  if (integer && !Number.isInteger(num)) {
+    throw new CliArgsError(`Option ${flag} requires an integer value (received "${raw}").`);
+  }
+  return num;
+}
 
 /**
  * Parse CLI arguments for `diff-veto`.
@@ -25,13 +45,16 @@ const VALID_HOOK_ADAPTERS = new Set(['claude-code']);
  * - `diff-veto --help | -h | help [command]`
  * - `diff-veto --version | -v | -V`
  * - `diff-veto init [--dir <path>] [--force]`
- * - `diff-veto check [--dir <path>] [--policy <path>] [--json] [--strict] [--non-interactive] [--allow-override] [--reason <intent>] [--agent <name>]`
+ * - `diff-veto check [--dir <path>] [--policy <path>] [--contract <path>] [--json] [--strict] [--non-interactive] [--allow-override] [--reason <intent>] [--agent <name>]`
  * - `diff-veto run --reason "<why>" [--agent "<name>"] [--auto-rollback] [--strict] [--non-interactive] [--allow-override] [--dir <path>] [--policy <path>] -- <command...>`
  * - `diff-veto hook claude-code [--dir <path>] [--policy <path>]`
  * - `diff-veto install-hook [--dir <path>]`
  * - `diff-veto checkpoint [--dir <path>] [--reason <intent>] [--agent <name>]`
  * - `diff-veto rollback <checkpoint-id> [--file <path>] [--dir <path>]`
  * - `diff-veto explain [id] [--dir <path>] [--json]`
+ * - `diff-veto contract init [--dir <path>] [--task <id>] [--goal <text>] [--allow <glob>] [--freeze <symbol>] [--allow-locked-override] [--max-files <n>] [--max-lines <n>] [--max-deleted <n>] [--max-deletion-ratio <r>] [--force] [--json]`
+ * - `diff-veto contract status [--dir <path>] [--contract <path>] [--json]`
+ * - `diff-veto contract verify [--dir <path>] [--contract <path>] [--policy <path>] [--json]`
  *
  * @param {string[]} [argv]
  */
@@ -74,6 +97,7 @@ export function parseCliArgs(argv = []) {
 
   const command = first;
   let adapter = null;
+  let subcommand = null;
   let startIndex = 1;
 
   if (command === 'hook') {
@@ -93,11 +117,30 @@ export function parseCliArgs(argv = []) {
     startIndex = 2;
   }
 
+  if (command === 'contract') {
+    const nextToken = argv[1];
+    if (nextToken === '--help' || nextToken === '-h') {
+      return { command: 'contract', help: true, version: false, options: {} };
+    }
+    if (!nextToken || nextToken.startsWith('-')) {
+      throw new CliArgsError(
+        'Missing contract subcommand. Supported subcommands: init, status, verify',
+      );
+    }
+    if (!VALID_CONTRACT_SUBCOMMANDS.has(nextToken)) {
+      throw new CliArgsError(
+        `Unknown contract subcommand: ${nextToken}. Supported subcommands: init, status, verify`,
+      );
+    }
+    subcommand = nextToken;
+    startIndex = 2;
+  }
+
   let options;
   if (command === 'init') {
     options = { dir: null, force: false };
   } else if (command === 'check') {
-    options = { dir: null, policy: null, json: false, strict: false };
+    options = { dir: null, policy: null, contract: null, json: false, strict: false };
   } else if (command === 'run') {
     options = {
       dir: null,
@@ -117,6 +160,24 @@ export function parseCliArgs(argv = []) {
     options = { dir: null, file: null };
   } else if (command === 'explain') {
     options = { dir: null, json: false };
+  } else if (command === 'contract') {
+    if (subcommand === 'init') {
+      options = {
+        dir: null,
+        taskId: null,
+        goal: null,
+        allowedFiles: [],
+        frozenSymbols: [],
+        allowLockedOverride: false,
+        limits: {},
+        force: false,
+        json: false,
+      };
+    } else if (subcommand === 'status') {
+      options = { dir: null, contract: null, json: false };
+    } else {
+      options = { dir: null, contract: null, policy: null, json: false };
+    }
   } else {
     options = { dir: null };
   }
@@ -133,6 +194,9 @@ export function parseCliArgs(argv = []) {
       const helpResult = { command, help: true, version: false, options };
       if (adapter) {
         helpResult.adapter = adapter;
+      }
+      if (subcommand) {
+        helpResult.subcommand = subcommand;
       }
       return helpResult;
     }
@@ -195,12 +259,30 @@ export function parseCliArgs(argv = []) {
 
     if (flag === '--dir') {
       options.dir = readValue();
-    } else if (command === 'init' && flag === '--force') {
+    } else if (
+      (command === 'init' || (command === 'contract' && subcommand === 'init')) &&
+      flag === '--force'
+    ) {
       assertNoValue();
       options.force = true;
-    } else if ((command === 'check' || command === 'hook' || command === 'run') && flag === '--policy') {
+    } else if (
+      (command === 'check' ||
+        command === 'hook' ||
+        command === 'run' ||
+        (command === 'contract' && subcommand === 'verify')) &&
+      flag === '--policy'
+    ) {
       options.policy = readValue();
-    } else if ((command === 'check' || command === 'explain') && flag === '--json') {
+    } else if (
+      (command === 'check' ||
+        (command === 'contract' && (subcommand === 'status' || subcommand === 'verify'))) &&
+      flag === '--contract'
+    ) {
+      options.contract = readValue();
+    } else if (
+      (command === 'check' || command === 'explain' || command === 'contract') &&
+      flag === '--json'
+    ) {
       assertNoValue();
       options.json = true;
     } else if ((command === 'check' || command === 'run') && flag === '--strict') {
@@ -215,14 +297,48 @@ export function parseCliArgs(argv = []) {
     } else if (command === 'run' && flag === '--auto-rollback') {
       assertNoValue();
       options.autoRollback = true;
-    } else if ((command === 'checkpoint' || command === 'check' || command === 'run') && flag === '--reason') {
+    } else if (
+      (command === 'checkpoint' || command === 'check' || command === 'run') &&
+      flag === '--reason'
+    ) {
       options.reason = readValue();
-    } else if ((command === 'checkpoint' || command === 'check' || command === 'run') && flag === '--agent') {
+    } else if (
+      (command === 'checkpoint' || command === 'check' || command === 'run') &&
+      flag === '--agent'
+    ) {
       options.agent = readValue();
     } else if (command === 'rollback' && flag === '--file') {
       options.file = readValue();
+    } else if (command === 'contract' && subcommand === 'init' && (flag === '--task' || flag === '--task-id')) {
+      options.taskId = readValue();
+    } else if (command === 'contract' && subcommand === 'init' && flag === '--goal') {
+      options.goal = readValue();
+    } else if (command === 'contract' && subcommand === 'init' && flag === '--allow') {
+      options.allowedFiles.push(...splitCsvValues(readValue()));
+    } else if (command === 'contract' && subcommand === 'init' && flag === '--freeze') {
+      options.frozenSymbols.push(...splitCsvValues(readValue()));
+    } else if (
+      command === 'contract' &&
+      subcommand === 'init' &&
+      flag === '--allow-locked-override'
+    ) {
+      assertNoValue();
+      options.allowLockedOverride = true;
+    } else if (command === 'contract' && subcommand === 'init' && flag === '--max-files') {
+      options.limits.maxFilesChanged = parseNumberFlag(flag, readValue(), { integer: true });
+    } else if (command === 'contract' && subcommand === 'init' && flag === '--max-lines') {
+      options.limits.maxLinesChanged = parseNumberFlag(flag, readValue(), { integer: true });
+    } else if (command === 'contract' && subcommand === 'init' && flag === '--max-deleted') {
+      options.limits.maxLinesDeleted = parseNumberFlag(flag, readValue(), { integer: true });
+    } else if (
+      command === 'contract' &&
+      subcommand === 'init' &&
+      flag === '--max-deletion-ratio'
+    ) {
+      options.limits.maxDeletionRatio = parseNumberFlag(flag, readValue(), { integer: false });
     } else {
-      throw new CliArgsError(`Unknown option for "${command}": ${flag}`);
+      const label = subcommand ? `${command} ${subcommand}` : command;
+      throw new CliArgsError(`Unknown option for "${label}": ${flag}`);
     }
 
     i += 1;
@@ -287,6 +403,9 @@ export function parseCliArgs(argv = []) {
   if (adapter) {
     result.adapter = adapter;
   }
+  if (subcommand) {
+    result.subcommand = subcommand;
+  }
   return result;
 }
 
@@ -294,7 +413,7 @@ export function parseCliArgs(argv = []) {
  * Return formatted CLI help text.
  *
  * @param {string} version
- * @param {'help' | 'init' | 'check' | 'run' | 'hook' | 'install-hook' | 'checkpoint' | 'rollback' | 'explain'} [command]
+ * @param {'help' | 'init' | 'check' | 'run' | 'hook' | 'install-hook' | 'checkpoint' | 'rollback' | 'explain' | 'contract'} [command]
  * @returns {string}
  */
 export function getHelpText(version, command = 'help') {
@@ -314,14 +433,15 @@ export function getHelpText(version, command = 'help') {
 
   if (command === 'check') {
     return [
-      `diff-veto v${version} - evaluate Git changes against diff-veto policy`,
+      `diff-veto v${version} - evaluate Git changes against diff-veto policy and active contract`,
       '',
       'Usage:',
-      '  diff-veto check [--dir <path>] [--policy <path>] [--json] [--strict] [--non-interactive] [--allow-override] [--reason <intent>] [--agent <name>]',
+      '  diff-veto check [--dir <path>] [--policy <path>] [--contract <path>] [--json] [--strict] [--non-interactive] [--allow-override] [--reason <intent>] [--agent <name>]',
       '',
       'Options:',
       '  --dir <path>       Target Git repository directory (default: current directory)',
       '  --policy <path>    Path to a custom policy JSON file',
+      '  --contract <path>  Path to an explicit execution contract JSON file',
       '  --json             Output evaluation result as JSON (non-interactive)',
       '  --strict           Treat MEDIUM risk findings as failures (exit 1)',
       '  --non-interactive  Fail closed without prompting on HIGH/BLOCKED findings',
@@ -333,7 +453,28 @@ export function getHelpText(version, command = 'help') {
       'Exit codes:',
       '  0  LOW risk (or MEDIUM without --strict, or approved via interactive gate)',
       '  1  HIGH or BLOCKED risk (or MEDIUM with --strict)',
-      '  2  Invalid flags, invalid policy JSON/schema, or non-Git directory',
+      '  2  Invalid flags, invalid policy/contract JSON, or non-Git directory',
+    ].join('\n');
+  }
+
+  if (command === 'contract') {
+    return [
+      `diff-veto v${version} - manage and verify intent-locked execution contracts`,
+      '',
+      'Usage:',
+      '  diff-veto contract init [--dir <path>] [--task <id>] [--goal "<goal>"] [--allow <glob>] [--freeze <symbol>] [--allow-locked-override] [--max-files <n>] [--max-lines <n>] [--max-deleted <n>] [--max-deletion-ratio <r>] [--force] [--json]',
+      '  diff-veto contract status [--dir <path>] [--contract <path>] [--json]',
+      '  diff-veto contract verify [--dir <path>] [--contract <path>] [--policy <path>] [--json]',
+      '',
+      'Subcommands:',
+      '  init    Create .diff-veto/contract.json for the current task',
+      '  status  Display the active execution contract',
+      '  verify  Evaluate current Git changes and AST symbols against the contract',
+      '',
+      'Exit codes:',
+      '  0  Contract valid / verification passed',
+      '  1  Contract verification failed',
+      '  2  Invalid flags, missing/invalid contract JSON, or non-Git directory',
     ].join('\n');
   }
 
@@ -444,7 +585,8 @@ export function getHelpText(version, command = 'help') {
     '',
     'Usage:',
     '  diff-veto init [--dir <path>] [--force]',
-    '  diff-veto check [--dir <path>] [--policy <path>] [--json] [--strict] [--non-interactive] [--allow-override]',
+    '  diff-veto check [--dir <path>] [--policy <path>] [--contract <path>] [--json] [--strict] [--non-interactive] [--allow-override]',
+    '  diff-veto contract init|status|verify [options]',
     '  diff-veto run --reason "<why>" [--agent "<name>"] [--auto-rollback] [--strict] [--non-interactive] [--allow-override] [--dir <path>] [--policy <path>] -- <command...>',
     '  diff-veto hook claude-code [--dir <path>] [--policy <path>]',
     '  diff-veto install-hook [--dir <path>]',
@@ -457,6 +599,7 @@ export function getHelpText(version, command = 'help') {
     'Commands:',
     '  init          Create a default diff-veto.json policy file and ignore .diff-veto/',
     '  check         Inspect staged, unstaged, and untracked Git changes against policy',
+    '  contract      Initialize, inspect, and verify intent-locked execution contracts',
     '  run           Checkpoint, run a command/agent, evaluate diffs, and optionally roll back',
     '  hook          Evaluate AI agent tool-call JSON payloads before disk writes',
     '  install-hook  Install a portable Git pre-commit hook (backing up any existing hook)',
@@ -469,8 +612,8 @@ export function getHelpText(version, command = 'help') {
     '  -v, --version  Show version number',
     '',
     'Exit codes:',
-    '  0  Success / LOW risk (or MEDIUM without --strict, or approved interactively)',
-    '  1  HIGH or BLOCKED risk (or MEDIUM with --strict)',
-    '  2  Invalid flags, invalid policy/stdin JSON, missing checkpoint, or non-Git directory',
+    '  0  Success / LOW risk / contract verified',
+    '  1  HIGH or BLOCKED risk / contract violation (or MEDIUM with --strict)',
+    '  2  Invalid flags, invalid policy/contract/stdin JSON, missing checkpoint, or non-Git directory',
   ].join('\n');
 }

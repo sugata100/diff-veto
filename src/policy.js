@@ -142,13 +142,6 @@ function validateLimits(rawLimits) {
  * Validate a parsed policy object and fill omitted optional fields with defaults.
  *
  * @param {unknown} raw
- * @returns {{
- *   allow: string[],
- *   deny: string[],
- *   requireApproval: string[],
- *   limits: { maxFilesChanged: number, maxLinesChanged: number, maxLinesDeleted: number },
- *   disabledRules: string[]
- * }}
  */
 export function validatePolicy(raw) {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
@@ -218,11 +211,6 @@ async function readAndParsePolicyFile(filePath) {
  * Load and validate `diff-veto.json`.
  *
  * @param {{ repoRoot: string, dir?: string, policyPath?: string | null, cwd?: string }} options
- * @returns {Promise<{
- *   policy: ReturnType<typeof createDefaultPolicy>,
- *   policyPath: string | null,
- *   source: 'file' | 'default'
- * }>}
  */
 export async function loadPolicy({
   repoRoot,
@@ -327,12 +315,6 @@ async function ensureDiffVetoGitignored(targetDir) {
  *
  * @param {string} [targetDir]
  * @param {{ force?: boolean }} [options]
- * @returns {Promise<{
- *   policyPath: string,
- *   policy: ReturnType<typeof createDefaultPolicy>,
- *   overwritten: boolean,
- *   gitignoreUpdated: boolean
- * }>}
  */
 export async function initPolicy(targetDir = process.cwd(), { force = false } = {}) {
   const resolvedDir = path.resolve(targetDir);
@@ -424,21 +406,17 @@ function normalizeFindingForPolicy(diffFinding) {
 }
 
 /**
- * Evaluate collected Git changes and optional diff/AST scanner findings against a policy.
- *
- * Risk tiers: `LOW`, `MEDIUM`, `HIGH`, `BLOCKED`.
- * - `LOW`: exits `0`
- * - `MEDIUM`: exits `0` (or `1` when `strict` is `true`)
- * - `HIGH` / `BLOCKED`: exits `1`
+ * Evaluate collected Git changes, diff/AST scanner findings, and optional
+ * execution contract evaluation results against a policy.
  *
  * @param {object} gitChanges
  * @param {ReturnType<typeof createDefaultPolicy>} rawPolicy
- * @param {{ diffFindings?: object[], strict?: boolean }} [options]
+ * @param {{ diffFindings?: object[], contractResult?: object | null, strict?: boolean }} [options]
  */
 export function evaluatePolicy(
   gitChanges,
   rawPolicy,
-  { diffFindings = [], strict = false } = {},
+  { diffFindings = [], contractResult = null, strict = false } = {},
 ) {
   const policy = validatePolicy(rawPolicy);
   const disabled = new Set(policy.disabledRules);
@@ -586,6 +564,14 @@ export function evaluatePolicy(
     }
   }
 
+  if (contractResult && Array.isArray(contractResult.violations)) {
+    for (const violation of contractResult.violations) {
+      if (violation && !disabled.has(violation.ruleId)) {
+        findings.push(violation);
+      }
+    }
+  }
+
   let blockedCount = 0;
   let highCount = 0;
   let mediumCount = 0;
@@ -612,7 +598,7 @@ export function evaluatePolicy(
   const allowed = risk === 'LOW' || (risk === 'MEDIUM' && !isStrict);
   const exitCode = allowed ? 0 : 1;
 
-  return {
+  const result = {
     risk,
     allowed,
     exitCode,
@@ -633,4 +619,10 @@ export function evaluatePolicy(
     findings,
     files: gitChanges.files,
   };
+
+  if (contractResult) {
+    result.contract = contractResult;
+  }
+
+  return result;
 }

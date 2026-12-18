@@ -11,7 +11,9 @@ import {
   analyzeAstDiff,
   AST_RULES,
   detectAstLanguage,
+  extractChangedSymbols,
   getAstAnalyzerStats,
+  resetAstAnalyzerCache,
 } from './astAnalyzer.js';
 import {
   appendAuditEntry,
@@ -31,6 +33,20 @@ import {
   generateCheckpointId,
   rollbackCheckpoint,
 } from './checkpoint.js';
+import {
+  CONTRACT_FILENAME,
+  CONTRACT_RULES,
+  CONTRACT_SCHEMA_VERSION,
+  ContractError,
+  createExecutionContract,
+  DEFAULT_CONTRACT_LIMITS,
+  DEFAULT_ZONES,
+  evaluateExecutionContract,
+  getContractPath,
+  loadExecutionContract,
+  saveExecutionContract,
+  validateExecutionContract,
+} from './contract.js';
 import {
   collectGitDiffs,
   findPackageJsonDependencyRanges,
@@ -65,6 +81,9 @@ import {
   formatApprovalOutcome,
   formatCheckReport,
   formatCheckpointReport,
+  formatContractInitReport,
+  formatContractStatusReport,
+  formatContractVerifyReport,
   formatError,
   formatExplainReport,
   formatInitReport,
@@ -74,6 +93,7 @@ import {
 import {
   redactSecrets,
   scanAstDiffs,
+  scanChangedSymbols,
   scanDiffs,
   SCANNER_RULES,
   scanRepositoryDiffs,
@@ -102,15 +122,24 @@ export function getPackageVersion() {
 }
 
 /**
- * Run a full Git repository policy, line-diff, and Tree-sitter AST risk scan programmatically.
+ * Run a full Git repository policy, line-diff, AST, and optional execution-contract scan.
  *
- * @param {{ dir?: string, policyPath?: string | null, cwd?: string, strict?: boolean }} [options]
+ * @param {{
+ *   dir?: string,
+ *   policyPath?: string | null,
+ *   contractPath?: string | null,
+ *   cwd?: string,
+ *   strict?: boolean,
+ *   sessionState?: object | null
+ * }} [options]
  */
 export async function checkRepository({
   dir = process.cwd(),
   policyPath = null,
+  contractPath = null,
   cwd = process.cwd(),
   strict = false,
+  sessionState = null,
 } = {}) {
   const resolvedDir = path.resolve(cwd, dir);
   const gitChanges = await collectGitChanges(resolvedDir);
@@ -127,8 +156,34 @@ export async function checkRepository({
     files: gitChanges.files,
     policy: loaded.policy,
   });
+
+  const contract = await loadExecutionContract(gitChanges.repoRoot, {
+    contractPath,
+    cwd,
+  });
+
+  let contractResult = null;
+  if (contract) {
+    const astFindings = diffFindings.filter((f) => f.category === 'ast');
+    const changedSymbols =
+      contract.frozenSymbols.length > 0
+        ? await scanChangedSymbols({
+            repoRoot: gitChanges.repoRoot,
+            files: gitChanges.files,
+          })
+        : [];
+    contractResult = evaluateExecutionContract({
+      contract,
+      gitChanges,
+      astFindings,
+      changedSymbols,
+      sessionState,
+    });
+  }
+
   const evaluation = evaluatePolicy(gitChanges, loaded.policy, {
     diffFindings,
+    contractResult,
     strict,
   });
 
@@ -139,6 +194,83 @@ export async function checkRepository({
     policyPath: loaded.policyPath,
     ...evaluation,
   };
+}
+
+/**
+ * Verify current repository changes against the active (or explicit) execution contract.
+ *
+ * @param {{
+ *   dir?: string,
+ *   contractPath?: string | null,
+ *   policyPath?: string | null,
+ *   cwd?: string,
+ *   sessionState?: object | null
+ * }} [options]
+ */
+export async function verifyContractRepository({
+  dir = process.cwd(),
+  contractPath = null,
+  policyPath = null,
+  cwd = process.cwd(),
+  sessionState = null,
+} = {}) {
+  const resolvedDir = path.resolve(cwd, dir);
+  const gitChanges = await collectGitChanges(resolvedDir);
+  const resolvedContractPath = contractPath
+    ? path.resolve(cwd, contractPath)
+    : getContractPath(gitChanges.repoRoot);
+  const contract = await loadExecutionContract(gitChanges.repoRoot, {
+    contractPath,
+    cwd,
+  });
+
+  if (!contract) {
+    throw new ContractError(
+      `No active execution contract found at ${resolvedContractPath}. Run "diff-veto contract init" first.`,
+      { code: 'CONTRACT_NOT_FOUND' },
+    );
+  }
+
+  const loadedPolicy = await loadPolicy({
+    repoRoot: gitChanges.repoRoot,
+    dir: resolvedDir,
+    policyPath,
+    cwd,
+  });
+
+  const astFindings = await scanAstDiffs({
+    repoRoot: gitChanges.repoRoot,
+    files: gitChanges.files,
+    policy: loadedPolicy.policy,
+  });
+
+  const changedSymbols =
+    contract.frozenSymbols.length > 0
+      ? await scanChangedSymbols({
+          repoRoot: gitChanges.repoRoot,
+          files: gitChanges.files,
+        })
+      : [];
+
+  const evaluation = evaluateExecutionContract({
+    contract,
+    gitChanges,
+    astFindings,
+    changedSymbols,
+    sessionState,
+  });
+
+  return {
+    version: getPackageVersion(),
+    repoRoot: gitChanges.repoRoot,
+    contractPath: resolvedContractPath,
+    ...evaluation,
+  };
+}
+
+function generateDefaultTaskId() {
+  const stamp = formatAuditTimestamp().replace(/[^0-9]/g, '').slice(0, 14);
+  return `task_${stamp}`;
 }
 
 /**
@@ -182,6 +314,7 @@ export async function runCli(argv = process.argv.slice(2), io = {}) {
       'checkpoint',
       'rollback',
       'explain',
+      'contract',
     ]);
     const topic = helpTopics.has(parsed.command) ? parsed.command : 'help';
     stdout.write(`${getHelpText(version, topic)}\n`);
@@ -206,6 +339,7 @@ export async function runCli(argv = process.argv.slice(2), io = {}) {
       const report = await checkRepository({
         dir: targetDir,
         policyPath: parsed.options.policy,
+        contractPath: parsed.options.contract || null,
         cwd,
         strict: Boolean(parsed.options.strict),
       });
@@ -256,6 +390,58 @@ export async function runCli(argv = process.argv.slice(2), io = {}) {
       });
 
       return finalExitCode;
+    }
+
+    if (parsed.command === 'contract') {
+      const targetDir = parsed.options.dir ? path.resolve(cwd, parsed.options.dir) : cwd;
+      const isJson = Boolean(parsed.options.json);
+      const color = Boolean(stdout.isTTY && !env.NO_COLOR && !isJson);
+
+      if (parsed.subcommand === 'init') {
+        const { repoRoot } = await assertGitRepo(targetDir);
+        const contract = createExecutionContract({
+          taskId: parsed.options.taskId || generateDefaultTaskId(),
+          goal: parsed.options.goal || 'Scoped task execution',
+          allowedFiles: parsed.options.allowedFiles,
+          frozenSymbols: parsed.options.frozenSymbols,
+          allowLockedOverride: Boolean(parsed.options.allowLockedOverride),
+          limits: parsed.options.limits,
+        });
+        const saved = await saveExecutionContract(repoRoot, contract, {
+          force: Boolean(parsed.options.force),
+        });
+        stdout.write(`${formatContractInitReport(saved, { json: isJson })}\n`);
+        return 0;
+      }
+
+      if (parsed.subcommand === 'status') {
+        const { repoRoot } = await assertGitRepo(targetDir);
+        const contractPath = parsed.options.contract
+          ? path.resolve(cwd, parsed.options.contract)
+          : getContractPath(repoRoot);
+        const contract = await loadExecutionContract(repoRoot, {
+          contractPath: parsed.options.contract,
+          cwd,
+        });
+        const statusResult = {
+          active: contract !== null,
+          contractPath: contract ? contractPath : null,
+          contract,
+        };
+        stdout.write(`${formatContractStatusReport(statusResult, { json: isJson, color })}\n`);
+        return 0;
+      }
+
+      if (parsed.subcommand === 'verify') {
+        const report = await verifyContractRepository({
+          dir: targetDir,
+          contractPath: parsed.options.contract,
+          policyPath: parsed.options.policy,
+          cwd,
+        });
+        stdout.write(`${formatContractVerifyReport(report, { json: isJson, color })}\n`);
+        return report.exitCode;
+      }
     }
 
     if (parsed.command === 'run') {
@@ -352,13 +538,22 @@ export {
   CliArgsError,
   collectGitChanges,
   collectGitDiffs,
+  CONTRACT_FILENAME,
+  CONTRACT_RULES,
+  CONTRACT_SCHEMA_VERSION,
+  ContractError,
   createCheckpoint,
   createDefaultPolicy,
+  createExecutionContract,
+  DEFAULT_CONTRACT_LIMITS,
   DEFAULT_POLICY,
   DEFAULT_POLICY_FILENAME,
+  DEFAULT_ZONES,
   detectAstLanguage,
   evaluateClaudeCodeHook,
+  evaluateExecutionContract,
   evaluatePolicy,
+  extractChangedSymbols,
   findMatchingPattern,
   findPackageJsonDependencyRanges,
   formatApprovalSummary,
@@ -367,6 +562,7 @@ export {
   generateCheckpointId,
   getAstAnalyzerStats,
   getAuditLogPath,
+  getContractPath,
   getHelpText,
   getLatestCheckpointId,
   GitError,
@@ -376,6 +572,7 @@ export {
   initPolicy,
   installPreCommitHook,
   isGitRepo,
+  loadExecutionContract,
   loadPolicy,
   matchAnyGlob,
   matchGlob,
@@ -387,15 +584,19 @@ export {
   readAuditEntries,
   readStdinText,
   redactSecrets,
+  resetAstAnalyzerCache,
   resolveAuditEntry,
   rollbackCheckpoint,
   runApprovalGate,
   RunnerError,
   runWrappedCommand,
+  saveExecutionContract,
   scanAstDiffs,
+  scanChangedSymbols,
   scanDiffs,
   SCANNER_RULES,
   scanRepositoryDiffs,
   shouldPromptForApproval,
+  validateExecutionContract,
   validatePolicy,
 };
