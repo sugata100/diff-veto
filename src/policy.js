@@ -57,6 +57,17 @@ export class PolicyError extends Error {
   }
 }
 
+/**
+ * Return a fresh mutable deep copy of the default policy object.
+ *
+ * @returns {{
+ *   allow: string[],
+ *   deny: string[],
+ *   requireApproval: string[],
+ *   limits: { maxFilesChanged: number, maxLinesChanged: number, maxLinesDeleted: number },
+ *   disabledRules: string[]
+ * }}
+ */
 export function createDefaultPolicy() {
   return {
     allow: [...DEFAULT_POLICY.allow],
@@ -127,6 +138,18 @@ function validateLimits(rawLimits) {
   return limits;
 }
 
+/**
+ * Validate a parsed policy object and fill omitted optional fields with defaults.
+ *
+ * @param {unknown} raw
+ * @returns {{
+ *   allow: string[],
+ *   deny: string[],
+ *   requireApproval: string[],
+ *   limits: { maxFilesChanged: number, maxLinesChanged: number, maxLinesDeleted: number },
+ *   disabledRules: string[]
+ * }}
+ */
 export function validatePolicy(raw) {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
     throw new PolicyError('Policy root must be a JSON object.', {
@@ -191,6 +214,16 @@ async function readAndParsePolicyFile(filePath) {
   return validatePolicy(parsed);
 }
 
+/**
+ * Load and validate `diff-veto.json`.
+ *
+ * @param {{ repoRoot: string, dir?: string, policyPath?: string | null, cwd?: string }} options
+ * @returns {Promise<{
+ *   policy: ReturnType<typeof createDefaultPolicy>,
+ *   policyPath: string | null,
+ *   source: 'file' | 'default'
+ * }>}
+ */
 export async function loadPolicy({
   repoRoot,
   dir = repoRoot,
@@ -288,6 +321,19 @@ async function ensureDiffVetoGitignored(targetDir) {
   return true;
 }
 
+/**
+ * Create a default `diff-veto.json` policy file in `targetDir` and ensure `.diff-veto/`
+ * is present in `.gitignore`.
+ *
+ * @param {string} [targetDir]
+ * @param {{ force?: boolean }} [options]
+ * @returns {Promise<{
+ *   policyPath: string,
+ *   policy: ReturnType<typeof createDefaultPolicy>,
+ *   overwritten: boolean,
+ *   gitignoreUpdated: boolean
+ * }>}
+ */
 export async function initPolicy(targetDir = process.cwd(), { force = false } = {}) {
   const resolvedDir = path.resolve(targetDir);
 
@@ -359,6 +405,36 @@ export async function initPolicy(targetDir = process.cwd(), { force = false } = 
   };
 }
 
+function normalizeFindingForPolicy(diffFinding) {
+  if (!diffFinding || typeof diffFinding !== 'object') {
+    return null;
+  }
+
+  if (diffFinding.severity === 'block' || diffFinding.severity === 'warn') {
+    return {
+      ...diffFinding,
+      file: diffFinding.file || diffFinding.filePath || null,
+      astSeverity: diffFinding.astSeverity || diffFinding.severity,
+      severity: diffFinding.severity === 'block' ? 'HIGH' : 'MEDIUM',
+      category: diffFinding.category || 'ast',
+    };
+  }
+
+  return diffFinding;
+}
+
+/**
+ * Evaluate collected Git changes and optional diff/AST scanner findings against a policy.
+ *
+ * Risk tiers: `LOW`, `MEDIUM`, `HIGH`, `BLOCKED`.
+ * - `LOW`: exits `0`
+ * - `MEDIUM`: exits `0` (or `1` when `strict` is `true`)
+ * - `HIGH` / `BLOCKED`: exits `1`
+ *
+ * @param {object} gitChanges
+ * @param {ReturnType<typeof createDefaultPolicy>} rawPolicy
+ * @param {{ diffFindings?: object[], strict?: boolean }} [options]
+ */
 export function evaluatePolicy(
   gitChanges,
   rawPolicy,
@@ -503,9 +579,10 @@ export function evaluatePolicy(
     });
   }
 
-  for (const diffFinding of diffFindings) {
-    if (!disabled.has(diffFinding.ruleId)) {
-      findings.push(diffFinding);
+  for (const rawDiffFinding of diffFindings) {
+    const normalizedFinding = normalizeFindingForPolicy(rawDiffFinding);
+    if (normalizedFinding && !disabled.has(normalizedFinding.ruleId)) {
+      findings.push(normalizedFinding);
     }
   }
 

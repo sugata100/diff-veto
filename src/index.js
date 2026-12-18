@@ -8,6 +8,12 @@ import {
 } from './approval.js';
 import { CliArgsError, getHelpText, parseCliArgs } from './args.js';
 import {
+  analyzeAstDiff,
+  AST_RULES,
+  detectAstLanguage,
+  getAstAnalyzerStats,
+} from './astAnalyzer.js';
+import {
   appendAuditEntry,
   AUDIT_DIRNAME,
   AUDIT_FILENAME,
@@ -65,7 +71,13 @@ import {
   formatInstallHookReport,
   formatRollbackReport,
 } from './reporter.js';
-import { redactSecrets, scanDiffs, SCANNER_RULES } from './riskScanner.js';
+import {
+  redactSecrets,
+  scanAstDiffs,
+  scanDiffs,
+  SCANNER_RULES,
+  scanRepositoryDiffs,
+} from './riskScanner.js';
 import { buildSpawnSpec, RunnerError, runWrappedCommand } from './runner.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -90,7 +102,7 @@ export function getPackageVersion() {
 }
 
 /**
- * Run a full Git repository policy and diff risk scan programmatically.
+ * Run a full Git repository policy, line-diff, and Tree-sitter AST risk scan programmatically.
  *
  * @param {{ dir?: string, policyPath?: string | null, cwd?: string, strict?: boolean }} [options]
  */
@@ -109,7 +121,12 @@ export async function checkRepository({
     cwd,
   });
   const diffs = await collectGitDiffs(gitChanges.repoRoot, { gitChanges });
-  const diffFindings = scanDiffs(diffs, loaded.policy);
+  const diffFindings = await scanRepositoryDiffs({
+    repoRoot: gitChanges.repoRoot,
+    diffs,
+    files: gitChanges.files,
+    policy: loaded.policy,
+  });
   const evaluation = evaluatePolicy(gitChanges, loaded.policy, {
     diffFindings,
     strict,
@@ -323,8 +340,10 @@ export async function runCli(argv = process.argv.slice(2), io = {}) {
 }
 
 export {
+  analyzeAstDiff,
   appendAuditEntry,
   assertGitRepo,
+  AST_RULES,
   AUDIT_DIRNAME,
   AUDIT_FILENAME,
   AuditError,
@@ -337,6 +356,7 @@ export {
   createDefaultPolicy,
   DEFAULT_POLICY,
   DEFAULT_POLICY_FILENAME,
+  detectAstLanguage,
   evaluateClaudeCodeHook,
   evaluatePolicy,
   findMatchingPattern,
@@ -345,6 +365,7 @@ export {
   formatAuditTimestamp,
   generateAuditId,
   generateCheckpointId,
+  getAstAnalyzerStats,
   getAuditLogPath,
   getHelpText,
   getLatestCheckpointId,
@@ -371,8 +392,10 @@ export {
   runApprovalGate,
   RunnerError,
   runWrappedCommand,
+  scanAstDiffs,
   scanDiffs,
   SCANNER_RULES,
+  scanRepositoryDiffs,
   shouldPromptForApproval,
   validatePolicy,
 };

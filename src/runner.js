@@ -8,7 +8,7 @@ import { collectGitDiffs } from './diffParser.js';
 import { assertGitRepo, collectGitChanges } from './git.js';
 import { evaluatePolicy, loadPolicy } from './policy.js';
 import { formatApprovalOutcome, formatCheckReport } from './reporter.js';
-import { redactSecrets, scanDiffs } from './riskScanner.js';
+import { redactSecrets, scanRepositoryDiffs } from './riskScanner.js';
 
 export class RunnerError extends Error {
   constructor(message, { cause, code } = {}) {
@@ -186,7 +186,12 @@ export async function runWrappedCommand(options) {
 
   const gitChanges = await collectGitChanges(repoRoot);
   const diffs = await collectGitDiffs(repoRoot, { gitChanges });
-  const diffFindings = scanDiffs(diffs, loadedPolicy.policy);
+  const diffFindings = await scanRepositoryDiffs({
+    repoRoot,
+    diffs,
+    files: gitChanges.files,
+    policy: loadedPolicy.policy,
+  });
   const evaluation = evaluatePolicy(gitChanges, loadedPolicy.policy, {
     diffFindings,
     strict: Boolean(strict),

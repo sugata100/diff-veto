@@ -1,7 +1,7 @@
 {
   "name": "@sugata100/diff-veto",
   "version": "1.0.1",
-  "description": "Zero-dependency Git diff risk firewall and policy gate for AI agents and developers",
+  "description": "Git diff risk firewall and policy gate for AI agents and developers, with a pure-WASM Tree-sitter semantic analyzer",
   "type": "module",
   "main": "./src/index.js",
   "exports": {
@@ -18,6 +18,10 @@
   ],
   "scripts": {
     "test": "node --test"
+  },
+  "dependencies": {
+    "tree-sitter-wasms": "^0.1.13",
+    "web-tree-sitter": "^0.25.3"
   },
   "engines": {
     "node": ">=18.0.0"
