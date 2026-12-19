@@ -118,6 +118,7 @@ describe('Step 3 CLI argument parsing', () => {
       options: {
         dir: null,
         policy: null,
+        contract: null,
         json: false,
         strict: false,
         nonInteractive: true,

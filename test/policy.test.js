@@ -393,7 +393,13 @@ describe('src/args.js unit tests', () => {
         command: 'check',
         help: false,
         version: false,
-        options: { dir: './repo', policy: 'custom.json', json: true, strict: true },
+        options: {
+          dir: './repo',
+          policy: 'custom.json',
+          contract: null,
+          json: true,
+          strict: true,
+        },
       },
     );
   });
