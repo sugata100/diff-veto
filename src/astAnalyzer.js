@@ -1,7 +1,9 @@
 import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import path from 'node:path';
-import { Language, Parser } from 'web-tree-sitter';
+let Language = null;
+let Parser = null;
+let webTreeSitterUnavailable = false;
 import { matchAnyGlob, normalizePath } from './glob.js';
 
 const require = createRequire(import.meta.url);
@@ -189,9 +191,22 @@ function resolveGrammarWasmPath(language) {
 }
 
 async function ensureParserInitialized() {
+  if (webTreeSitterUnavailable) return null;
   if (!parserInitPromise) {
-    parserInitPromise = Parser.init().catch((err) => {
+    parserInitPromise = (async () => {
+      if (!Language || !Parser) {
+        const mod = await import('web-tree-sitter');
+        Language = mod.Language;
+        Parser = mod.Parser;
+      }
+      await Parser.init();
+      return true;
+    })().catch((err) => {
       parserInitPromise = null;
+      if (err && (err.code === 'ERR_MODULE_NOT_FOUND' || err.code === 'MODULE_NOT_FOUND')) {
+        webTreeSitterUnavailable = true;
+        return null;
+      }
       throw err;
     });
   }
