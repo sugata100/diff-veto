@@ -1,4 +1,4 @@
-import { chmod, mkdir, readFile, realpath, rename, stat, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { appendAuditEntry, getLatestCheckpointId } from './audit.js';
 import { findPackageJsonDependencyRanges } from './diffParser.js';
@@ -6,6 +6,12 @@ import { assertGitRepo, execGit } from './git.js';
 import { findMatchingPattern, normalizePath } from './glob.js';
 import { loadPolicy } from './policy.js';
 import { redactSecrets, scanDiffs } from './riskScanner.js';
+
+export const MANAGED_BLOCK_START = '# diff-veto:start';
+export const MANAGED_BLOCK_END = '# diff-veto:end';
+export const SUPPORTED_GIT_HOOKS = Object.freeze(['pre-commit', 'pre-push']);
+
+const DEFAULT_SHEBANG = '#!/usr/bin/env sh';
 
 export class HookError extends Error {
   constructor(message, { cause, code } = {}) {
@@ -15,6 +21,573 @@ export class HookError extends Error {
   }
 }
 
+/**
+ * Quote a string safely for POSIX sh single-quoted arguments.
+ *
+ * @param {string} value
+ * @returns {string}
+ */
+export function quotePosixShellArg(value) {
+  return `'${String(value).replaceAll("'", "'\\''")}'`;
+}
+
+function unquotePosixShellArg(raw) {
+  if (raw.startsWith("'") && raw.endsWith("'") && raw.length >= 2) {
+    return raw.slice(1, -1).replaceAll("'\\''", "'");
+  }
+  return raw;
+}
+
+function normalizeLineEndings(text) {
+  return String(text ?? '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+}
+
+/**
+ * Normalize a requested hook list (e.g. `['pre-commit']`, `['all']`, or empty/default).
+ *
+ * @param {string[] | string | null | undefined} hooksInput
+ * @returns {string[]}
+ */
+export function normalizeHookNames(hooksInput) {
+  if (hooksInput === undefined || hooksInput === null) {
+    return [...SUPPORTED_GIT_HOOKS];
+  }
+
+  const rawList = Array.isArray(hooksInput) ? hooksInput : [hooksInput];
+  if (rawList.length === 0) {
+    return [...SUPPORTED_GIT_HOOKS];
+  }
+
+  const selected = new Set();
+  for (const item of rawList) {
+    if (typeof item !== 'string' || item.trim().length === 0) {
+      throw new HookError('Hook name must be a non-empty string.', {
+        code: 'HOOK_INVALID_NAME',
+      });
+    }
+    const normalized = item.trim().toLowerCase();
+    if (normalized === 'all') {
+      for (const name of SUPPORTED_GIT_HOOKS) {
+        selected.add(name);
+      }
+      continue;
+    }
+    if (!SUPPORTED_GIT_HOOKS.includes(normalized)) {
+      throw new HookError(
+        `Unsupported Git hook "${item}". Supported hooks: ${SUPPORTED_GIT_HOOKS.join(', ')}.`,
+        { code: 'HOOK_INVALID_NAME' },
+      );
+    }
+    selected.add(normalized);
+  }
+
+  return SUPPORTED_GIT_HOOKS.filter((name) => selected.has(name));
+}
+
+/**
+ * Build the deterministic managed `# diff-veto:start` ... `# diff-veto:end` shell block.
+ * Pure POSIX sh; compatible with Linux, macOS, Git Bash on Windows, and Android Termux.
+ * Never uses `exec`, so downstream custom hook logic runs after a passing check.
+ *
+ * @param {{ hookName: string, strict?: boolean, aiGuard?: boolean, contract?: string | null }} options
+ * @returns {string}
+ */
+export function buildManagedHookBlock({
+  hookName,
+  strict = false,
+  aiGuard = false,
+  contract = null,
+}) {
+  if (!SUPPORTED_GIT_HOOKS.includes(hookName)) {
+    throw new HookError(
+      `Unsupported Git hook "${hookName}". Supported hooks: ${SUPPORTED_GIT_HOOKS.join(', ')}.`,
+      { code: 'HOOK_INVALID_NAME' },
+    );
+  }
+
+  const checkArgs = ['check', '--non-interactive'];
+  if (strict) {
+    checkArgs.push('--strict');
+  }
+  if (aiGuard) {
+    checkArgs.push('--ai-guard');
+  }
+  if (typeof contract === 'string' && contract.trim().length > 0) {
+    const posixContract = normalizePath(contract.trim()) || contract.trim();
+    checkArgs.push('--contract', quotePosixShellArg(posixContract));
+  }
+  const argString = checkArgs.join(' ');
+
+  return [
+    MANAGED_BLOCK_START,
+    `# Managed by @sugata100/diff-veto (${hookName})`,
+    '_diff_veto_rc=0',
+    'if [ -x "./node_modules/.bin/diff-veto" ] || [ -f "./node_modules/.bin/diff-veto.cmd" ]; then',
+    `  npx --no-install diff-veto ${argString} || _diff_veto_rc=$?`,
+    'elif command -v diff-veto >/dev/null 2>&1; then',
+    `  diff-veto ${argString} || _diff_veto_rc=$?`,
+    'elif [ -f "./bin/cli.js" ] && command -v node >/dev/null 2>&1; then',
+    `  node ./bin/cli.js ${argString} || _diff_veto_rc=$?`,
+    'else',
+    `  echo "diff-veto ${hookName} hook error: diff-veto not found in ./node_modules/.bin or PATH." >&2`,
+    '  _diff_veto_rc=1',
+    'fi',
+    'if [ "$_diff_veto_rc" -ne 0 ]; then',
+    '  exit "$_diff_veto_rc"',
+    'fi',
+    MANAGED_BLOCK_END,
+  ].join('\n');
+}
+
+function findManagedBlockRanges(lines) {
+  const ranges = [];
+  let start = -1;
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const trimmed = lines[i].trim();
+    if (trimmed === MANAGED_BLOCK_START && start === -1) {
+      start = i;
+    } else if (trimmed === MANAGED_BLOCK_END && start !== -1) {
+      ranges.push({ start, end: i });
+      start = -1;
+    }
+  }
+
+  return ranges;
+}
+
+/**
+ * Inspect hook file content for a managed diff-veto block and extract configured flags.
+ *
+ * @param {string | null | undefined} existingContent
+ */
+export function inspectManagedHookContent(existingContent) {
+  if (typeof existingContent !== 'string' || existingContent.length === 0) {
+    return {
+      installed: false,
+      strict: false,
+      aiGuard: false,
+      contract: null,
+      hasCustomLogic: false,
+      managedOnly: false,
+    };
+  }
+
+  const lines = normalizeLineEndings(existingContent).split('\n');
+  const ranges = findManagedBlockRanges(lines);
+  if (ranges.length === 0) {
+    const hasCustom = lines.some((line) => {
+      const trimmed = line.trim();
+      return trimmed.length > 0 && !trimmed.startsWith('#!');
+    });
+    return {
+      installed: false,
+      strict: false,
+      aiGuard: false,
+      contract: null,
+      hasCustomLogic: hasCustom,
+      managedOnly: false,
+    };
+  }
+
+  const blockLines = lines.slice(ranges[0].start, ranges[0].end + 1);
+  let strict = false;
+  let aiGuard = false;
+  let contract = null;
+
+  for (const line of blockLines) {
+    if (line.includes(' --strict')) {
+      strict = true;
+    }
+    if (line.includes(' --ai-guard')) {
+      aiGuard = true;
+    }
+    const contractMatch = / --contract ('(?:[^']|'\\'')*'|\S+)/.exec(line);
+    if (contractMatch && contract === null) {
+      contract = unquotePosixShellArg(contractMatch[1]);
+    }
+  }
+
+  const outsideLines = [];
+  for (let i = 0; i < lines.length; i += 1) {
+    const insideManaged = ranges.some((r) => i >= r.start && i <= r.end);
+    if (!insideManaged) {
+      outsideLines.push(lines[i]);
+    }
+  }
+
+  const hasCustomLogic = outsideLines.some((line) => {
+    const trimmed = line.trim();
+    return trimmed.length > 0 && !trimmed.startsWith('#!');
+  });
+
+  return {
+    installed: true,
+    strict,
+    aiGuard,
+    contract,
+    hasCustomLogic,
+    managedOnly: !hasCustomLogic,
+  };
+}
+
+/**
+ * Idempotently insert or replace the managed diff-veto block inside hook content,
+ * preserving any existing shebang and custom hook logic.
+ *
+ * @param {string | null | undefined} existingContent
+ * @param {string} managedBlock
+ */
+export function upsertManagedHookContent(existingContent, managedBlock) {
+  const normalizedBlock = normalizeLineEndings(managedBlock).trimEnd();
+  const blockLines = normalizedBlock.split('\n');
+
+  if (typeof existingContent !== 'string' || existingContent.trim().length === 0) {
+    return {
+      content: `${DEFAULT_SHEBANG}\n\n${normalizedBlock}\n`,
+      action: 'installed',
+    };
+  }
+
+  const normalizedExisting = normalizeLineEndings(existingContent);
+  const lines = normalizedExisting.split('\n');
+  const ranges = findManagedBlockRanges(lines);
+
+  if (ranges.length > 0) {
+    const first = ranges[0];
+    const nextLines = [];
+
+    for (let i = 0; i < lines.length; i += 1) {
+      if (i === first.start) {
+        nextLines.push(...blockLines);
+        i = first.end;
+        continue;
+      }
+      const inDuplicate = ranges.slice(1).some((r) => i >= r.start && i <= r.end);
+      if (!inDuplicate) {
+        nextLines.push(lines[i]);
+      }
+    }
+
+    const updated = `${nextLines.join('\n').replace(/\n+$/, '')}\n`;
+    return {
+      content: updated,
+      action: updated === normalizedExisting ? 'unchanged' : 'updated',
+    };
+  }
+
+  if (lines[0].startsWith('#!')) {
+    const shebang = lines[0];
+    const rest = lines.slice(1).join('\n').replace(/^\n+/, '').replace(/\n+$/, '');
+    const merged =
+      rest.length > 0
+        ? `${shebang}\n\n${normalizedBlock}\n\n${rest}\n`
+        : `${shebang}\n\n${normalizedBlock}\n`;
+    return {
+      content: merged,
+      action: 'installed',
+    };
+  }
+
+  const body = normalizedExisting.replace(/^\n+/, '').replace(/\n+$/, '');
+  return {
+    content: `${DEFAULT_SHEBANG}\n\n${normalizedBlock}\n\n${body}\n`,
+    action: 'installed',
+  };
+}
+
+/**
+ * Remove the managed diff-veto block from hook content while preserving custom logic.
+ * Signals `deleteFile: true` when no custom logic remains.
+ *
+ * @param {string | null | undefined} existingContent
+ */
+export function removeManagedHookContent(existingContent) {
+  if (typeof existingContent !== 'string' || existingContent.length === 0) {
+    return { removed: false, deleteFile: false, content: '' };
+  }
+
+  const normalized = normalizeLineEndings(existingContent);
+  const lines = normalized.split('\n');
+  const ranges = findManagedBlockRanges(lines);
+
+  if (ranges.length === 0) {
+    return { removed: false, deleteFile: false, content: normalized };
+  }
+
+  const keptLines = [];
+  for (let i = 0; i < lines.length; i += 1) {
+    const insideManaged = ranges.some((r) => i >= r.start && i <= r.end);
+    if (!insideManaged) {
+      keptLines.push(lines[i]);
+    }
+  }
+
+  const hasCustomLogic = keptLines.some((line) => {
+    const trimmed = line.trim();
+    return trimmed.length > 0 && !trimmed.startsWith('#!');
+  });
+
+  if (!hasCustomLogic) {
+    return { removed: true, deleteFile: true, content: '' };
+  }
+
+  const hasShebang = keptLines.length > 0 && keptLines[0].startsWith('#!');
+  let cleaned;
+  if (hasShebang) {
+    const shebang = keptLines[0];
+    const rest = keptLines.slice(1).join('\n').replace(/^\n+/, '').replace(/\n+$/, '');
+    cleaned = rest.length > 0 ? `${shebang}\n${rest}\n` : `${shebang}\n`;
+  } else {
+    cleaned = `${keptLines.join('\n').replace(/^\n+/, '').replace(/\n+$/, '')}\n`;
+  }
+
+  return { removed: true, deleteFile: false, content: cleaned };
+}
+
+/**
+ * Resolve the effective Git hooks directory (supports normal repos, worktrees,
+ * submodules, and custom `core.hooksPath`).
+ *
+ * @param {string} [dir]
+ */
+export async function resolveHooksDirectory(dir = process.cwd()) {
+  const { repoRoot } = await assertGitRepo(dir);
+  const hooksPathRes = await execGit(['rev-parse', '--git-path', 'hooks'], {
+    cwd: repoRoot,
+  });
+  const hooksDir = path.resolve(repoRoot, hooksPathRes.stdout.trim());
+  return { repoRoot, hooksDir };
+}
+
+async function ensureExecutable(filePath) {
+  if (process.platform !== 'win32') {
+    await chmod(filePath, 0o755);
+  }
+}
+
+async function readOptionalHookFile(hookPath) {
+  try {
+    const info = await stat(hookPath);
+    if (info.isDirectory()) {
+      throw new HookError(`Hook path is a directory, expected a file: ${hookPath}`, {
+        code: 'HOOK_IS_DIRECTORY',
+      });
+    }
+    const content = await readFile(hookPath, 'utf8');
+    return { exists: true, content, mode: info.mode };
+  } catch (err) {
+    if (err instanceof HookError) {
+      throw err;
+    }
+    if (err && err.code === 'ENOENT') {
+      return { exists: false, content: null, mode: 0 };
+    }
+    throw new HookError(`Unable to read hook file ${hookPath}: ${err.message}`, {
+      cause: err,
+      code: 'HOOK_READ_ERROR',
+    });
+  }
+}
+
+/**
+ * Idempotently install managed `pre-commit` / `pre-push` Git hooks without
+ * overwriting existing custom hook logic.
+ *
+ * @param {{
+ *   dir?: string,
+ *   hooks?: string[] | string | null,
+ *   strict?: boolean,
+ *   aiGuard?: boolean,
+ *   contract?: string | null
+ * }} [options]
+ */
+export async function installGitHooks({
+  dir = process.cwd(),
+  hooks = null,
+  strict = false,
+  aiGuard = false,
+  contract = null,
+} = {}) {
+  const hookNames = normalizeHookNames(hooks);
+  const { repoRoot, hooksDir } = await resolveHooksDirectory(dir);
+  await mkdir(hooksDir, { recursive: true });
+
+  const results = [];
+
+  for (const hookName of hookNames) {
+    const hookPath = path.join(hooksDir, hookName);
+    const existing = await readOptionalHookFile(hookPath);
+    const managedBlock = buildManagedHookBlock({
+      hookName,
+      strict: Boolean(strict),
+      aiGuard: Boolean(aiGuard),
+      contract: contract ? String(contract).trim() : null,
+    });
+    const upserted = upsertManagedHookContent(existing.content, managedBlock);
+
+    if (upserted.action !== 'unchanged') {
+      await writeFile(hookPath, upserted.content, { encoding: 'utf8', mode: 0o755 });
+    }
+    await ensureExecutable(hookPath);
+
+    const inspected = inspectManagedHookContent(upserted.content);
+    results.push({
+      hook: hookName,
+      hookPath,
+      action: upserted.action,
+      installed: true,
+      executable: true,
+      strict: inspected.strict,
+      aiGuard: inspected.aiGuard,
+      contract: inspected.contract,
+      chainedWithCustom: inspected.hasCustomLogic,
+    });
+  }
+
+  return {
+    action: 'install',
+    repoRoot,
+    hooksDir,
+    hooks: results,
+  };
+}
+
+/**
+ * Uninstall managed diff-veto blocks from `pre-commit` / `pre-push` hooks.
+ * Preserves custom hook logic verbatim; deletes solely-managed hook files.
+ *
+ * @param {{
+ *   dir?: string,
+ *   hooks?: string[] | string | null
+ * }} [options]
+ */
+export async function uninstallGitHooks({ dir = process.cwd(), hooks = null } = {}) {
+  const hookNames = normalizeHookNames(hooks);
+  const { repoRoot, hooksDir } = await resolveHooksDirectory(dir);
+
+  const results = [];
+
+  for (const hookName of hookNames) {
+    const hookPath = path.join(hooksDir, hookName);
+    const existing = await readOptionalHookFile(hookPath);
+
+    if (!existing.exists) {
+      results.push({
+        hook: hookName,
+        hookPath,
+        action: 'absent',
+        removed: false,
+        deletedFile: false,
+      });
+      continue;
+    }
+
+    const removal = removeManagedHookContent(existing.content);
+    if (!removal.removed) {
+      results.push({
+        hook: hookName,
+        hookPath,
+        action: 'not-managed',
+        removed: false,
+        deletedFile: false,
+      });
+      continue;
+    }
+
+    if (removal.deleteFile) {
+      await rm(hookPath, { force: true });
+      results.push({
+        hook: hookName,
+        hookPath,
+        action: 'deleted',
+        removed: true,
+        deletedFile: true,
+      });
+    } else {
+      await writeFile(hookPath, removal.content, { encoding: 'utf8', mode: 0o755 });
+      await ensureExecutable(hookPath);
+      results.push({
+        hook: hookName,
+        hookPath,
+        action: 'removed-block',
+        removed: true,
+        deletedFile: false,
+      });
+    }
+  }
+
+  return {
+    action: 'uninstall',
+    repoRoot,
+    hooksDir,
+    hooks: results,
+  };
+}
+
+/**
+ * Report installation status for managed `pre-commit` / `pre-push` Git hooks.
+ *
+ * @param {{
+ *   dir?: string,
+ *   hooks?: string[] | string | null
+ * }} [options]
+ */
+export async function getGitHooksStatus({ dir = process.cwd(), hooks = null } = {}) {
+  const hookNames = normalizeHookNames(hooks);
+  const { repoRoot, hooksDir } = await resolveHooksDirectory(dir);
+
+  const results = [];
+
+  for (const hookName of hookNames) {
+    const hookPath = path.join(hooksDir, hookName);
+    const existing = await readOptionalHookFile(hookPath);
+
+    if (!existing.exists) {
+      results.push({
+        hook: hookName,
+        hookPath,
+        exists: false,
+        installed: false,
+        executable: false,
+        strict: false,
+        aiGuard: false,
+        contract: null,
+        hasCustomLogic: false,
+      });
+      continue;
+    }
+
+    const inspected = inspectManagedHookContent(existing.content);
+    const executable =
+      process.platform === 'win32' ? true : (existing.mode & 0o111) !== 0;
+
+    results.push({
+      hook: hookName,
+      hookPath,
+      exists: true,
+      installed: inspected.installed,
+      executable,
+      strict: inspected.strict,
+      aiGuard: inspected.aiGuard,
+      contract: inspected.contract,
+      hasCustomLogic: inspected.hasCustomLogic,
+    });
+  }
+
+  return {
+    action: 'status',
+    repoRoot,
+    hooksDir,
+    hooks: results,
+  };
+}
+
+/**
+ * Read complete UTF-8 text from an input stream.
+ *
+ * @param {AsyncIterable<Buffer | string> | string} [stdin]
+ */
 export async function readStdinText(stdin = process.stdin) {
   if (typeof stdin === 'string') {
     return stdin;
@@ -27,6 +600,11 @@ export async function readStdinText(stdin = process.stdin) {
   return Buffer.concat(chunks).toString('utf8');
 }
 
+/**
+ * Parse and validate a JSON hook payload string.
+ *
+ * @param {string} rawInput
+ */
 export function parseHookPayload(rawInput) {
   if (typeof rawInput !== 'string' || rawInput.trim().length === 0) {
     throw new HookError('Hook payload on stdin is empty; expected a JSON object.', {
@@ -294,6 +872,13 @@ function buildHookReason(decision, findings) {
   return 'No policy violations detected.';
 }
 
+/**
+ * Evaluate a Claude Code PreToolUse JSON payload against diff-veto policy and diff rules
+ * before any disk write or command execution, logging the redacted event to `.diff-veto/audit.jsonl`.
+ *
+ * @param {Record<string, unknown>} payload
+ * @param {{ dir?: string, policyPath?: string | null, cwd?: string }} [options]
+ */
 export async function evaluateClaudeCodeHook(
   payload,
   { dir = process.cwd(), policyPath = null, cwd = process.cwd() } = {},
@@ -490,13 +1075,13 @@ const PRE_COMMIT_SCRIPT = [
   '',
 ].join('\n');
 
+/**
+ * Legacy helper for `diff-veto install-hook` (backs up existing pre-commit file).
+ *
+ * @param {string} [dir]
+ */
 export async function installPreCommitHook(dir = process.cwd()) {
-  const { repoRoot } = await assertGitRepo(dir);
-  const hooksPathRes = await execGit(['rev-parse', '--git-path', 'hooks'], {
-    cwd: repoRoot,
-  });
-  const hooksDir = path.resolve(repoRoot, hooksPathRes.stdout.trim());
-
+  const { repoRoot, hooksDir } = await resolveHooksDirectory(dir);
   await mkdir(hooksDir, { recursive: true });
 
   const hookPath = path.join(hooksDir, 'pre-commit');
@@ -525,7 +1110,7 @@ export async function installPreCommitHook(dir = process.cwd()) {
 
   try {
     await writeFile(hookPath, PRE_COMMIT_SCRIPT, { encoding: 'utf8', mode: 0o755 });
-    await chmod(hookPath, 0o755);
+    await ensureExecutable(hookPath);
   } catch (err) {
     throw new HookError(`Unable to write pre-commit hook ${hookPath}: ${err.message}`, {
       cause: err,

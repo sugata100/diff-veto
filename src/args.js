@@ -17,7 +17,8 @@ const VALID_COMMANDS = new Set([
   'explain',
   'contract',
 ]);
-const VALID_HOOK_ADAPTERS = new Set(['claude-code']);
+const VALID_HOOK_ADAPTERS = new Set(['claude-code', 'install', 'uninstall', 'status']);
+const VALID_GIT_HOOK_TARGETS = new Set(['pre-commit', 'pre-push', 'all']);
 const VALID_CONTRACT_SUBCOMMANDS = new Set(['init', 'status', 'verify']);
 
 function splitCsvValues(raw) {
@@ -45,8 +46,11 @@ function parseNumberFlag(flag, raw, { integer = false } = {}) {
  * - `diff-veto --help | -h | help [command]`
  * - `diff-veto --version | -v | -V`
  * - `diff-veto init [--dir <path>] [--force]`
- * - `diff-veto check [--dir <path>] [--policy <path>] [--contract <path>] [--json] [--strict] [--non-interactive] [--allow-override] [--reason <intent>] [--agent <name>]`
- * - `diff-veto run --reason "<why>" [--agent "<name>"] [--auto-rollback] [--strict] [--non-interactive] [--allow-override] [--dir <path>] [--policy <path>] -- <command...>`
+ * - `diff-veto check [--dir <path>] [--policy <path>] [--contract <path>] [--json] [--strict] [--ai-guard] [--non-interactive] [--allow-override] [--reason <intent>] [--agent <name>]`
+ * - `diff-veto run --reason "<why>" [--agent "<name>"] [--auto-rollback] [--strict] [--ai-guard] [--non-interactive] [--allow-override] [--dir <path>] [--policy <path>] -- <command...>`
+ * - `diff-veto hook install [--hook <pre-commit|pre-push|all>] [--strict] [--ai-guard] [--contract <path>] [--dir <path>] [--json]`
+ * - `diff-veto hook uninstall [--hook <pre-commit|pre-push|all>] [--dir <path>] [--json]`
+ * - `diff-veto hook status [--hook <pre-commit|pre-push|all>] [--dir <path>] [--json]`
  * - `diff-veto hook claude-code [--dir <path>] [--policy <path>]`
  * - `diff-veto install-hook [--dir <path>]`
  * - `diff-veto checkpoint [--dir <path>] [--reason <intent>] [--agent <name>]`
@@ -106,11 +110,13 @@ export function parseCliArgs(argv = []) {
       return { command: 'hook', help: true, version: false, options: {} };
     }
     if (!nextToken || nextToken.startsWith('-')) {
-      throw new CliArgsError('Missing hook adapter name. Supported adapters: claude-code');
+      throw new CliArgsError(
+        'Missing hook subcommand. Supported: install, uninstall, status, claude-code',
+      );
     }
     if (!VALID_HOOK_ADAPTERS.has(nextToken)) {
       throw new CliArgsError(
-        `Unknown hook adapter: ${nextToken}. Supported adapters: claude-code`,
+        `Unknown hook subcommand: ${nextToken}. Supported: install, uninstall, status, claude-code`,
       );
     }
     adapter = nextToken;
@@ -153,7 +159,13 @@ export function parseCliArgs(argv = []) {
       allowOverride: false,
     };
   } else if (command === 'hook') {
-    options = { dir: null, policy: null };
+    if (adapter === 'install') {
+      options = { dir: null, hooks: [], strict: false, contract: null, json: false };
+    } else if (adapter === 'uninstall' || adapter === 'status') {
+      options = { dir: null, hooks: [], json: false };
+    } else {
+      options = { dir: null, policy: null };
+    }
   } else if (command === 'checkpoint') {
     options = { dir: null, reason: null, agent: null };
   } else if (command === 'rollback') {
@@ -267,7 +279,7 @@ export function parseCliArgs(argv = []) {
       options.force = true;
     } else if (
       (command === 'check' ||
-        command === 'hook' ||
+        (command === 'hook' && adapter === 'claude-code') ||
         command === 'run' ||
         (command === 'contract' && subcommand === 'verify')) &&
       flag === '--policy'
@@ -275,19 +287,50 @@ export function parseCliArgs(argv = []) {
       options.policy = readValue();
     } else if (
       (command === 'check' ||
+        (command === 'hook' && adapter === 'install') ||
         (command === 'contract' && (subcommand === 'status' || subcommand === 'verify'))) &&
       flag === '--contract'
     ) {
       options.contract = readValue();
     } else if (
-      (command === 'check' || command === 'explain' || command === 'contract') &&
+      (command === 'check' ||
+        command === 'explain' ||
+        command === 'contract' ||
+        (command === 'hook' && adapter !== 'claude-code')) &&
       flag === '--json'
     ) {
       assertNoValue();
       options.json = true;
-    } else if ((command === 'check' || command === 'run') && flag === '--strict') {
+    } else if (
+      (command === 'check' ||
+        command === 'run' ||
+        (command === 'hook' && adapter === 'install')) &&
+      flag === '--strict'
+    ) {
       assertNoValue();
       options.strict = true;
+    } else if (
+      (command === 'check' ||
+        command === 'run' ||
+        (command === 'hook' && adapter === 'install')) &&
+      flag === '--ai-guard'
+    ) {
+      assertNoValue();
+      options.aiGuard = true;
+    } else if (command === 'hook' && adapter !== 'claude-code' && flag === '--hook') {
+      const values = splitCsvValues(readValue());
+      if (values.length === 0) {
+        throw new CliArgsError('Option --hook requires a value (pre-commit, pre-push, or all).');
+      }
+      for (const value of values) {
+        const lowered = value.toLowerCase();
+        if (!VALID_GIT_HOOK_TARGETS.has(lowered)) {
+          throw new CliArgsError(
+            `Invalid --hook value "${value}". Supported: pre-commit, pre-push, all`,
+          );
+        }
+        options.hooks.push(lowered);
+      }
     } else if ((command === 'check' || command === 'run') && flag === '--non-interactive') {
       assertNoValue();
       options.nonInteractive = true;
@@ -309,7 +352,11 @@ export function parseCliArgs(argv = []) {
       options.agent = readValue();
     } else if (command === 'rollback' && flag === '--file') {
       options.file = readValue();
-    } else if (command === 'contract' && subcommand === 'init' && (flag === '--task' || flag === '--task-id')) {
+    } else if (
+      command === 'contract' &&
+      subcommand === 'init' &&
+      (flag === '--task' || flag === '--task-id')
+    ) {
       options.taskId = readValue();
     } else if (command === 'contract' && subcommand === 'init' && flag === '--goal') {
       options.goal = readValue();
@@ -337,7 +384,11 @@ export function parseCliArgs(argv = []) {
     ) {
       options.limits.maxDeletionRatio = parseNumberFlag(flag, readValue(), { integer: false });
     } else {
-      const label = subcommand ? `${command} ${subcommand}` : command;
+      const label = subcommand
+        ? `${command} ${subcommand}`
+        : adapter
+          ? `${command} ${adapter}`
+          : command;
       throw new CliArgsError(`Unknown option for "${label}": ${flag}`);
     }
 
@@ -436,7 +487,7 @@ export function getHelpText(version, command = 'help') {
       `diff-veto v${version} - evaluate Git changes against diff-veto policy and active contract`,
       '',
       'Usage:',
-      '  diff-veto check [--dir <path>] [--policy <path>] [--contract <path>] [--json] [--strict] [--non-interactive] [--allow-override] [--reason <intent>] [--agent <name>]',
+      '  diff-veto check [--dir <path>] [--policy <path>] [--contract <path>] [--json] [--strict] [--ai-guard] [--non-interactive] [--allow-override] [--reason <intent>] [--agent <name>]',
       '',
       'Options:',
       '  --dir <path>       Target Git repository directory (default: current directory)',
@@ -444,6 +495,7 @@ export function getHelpText(version, command = 'help') {
       '  --contract <path>  Path to an explicit execution contract JSON file',
       '  --json             Output evaluation result as JSON (non-interactive)',
       '  --strict           Treat MEDIUM risk findings as failures (exit 1)',
+      '  --ai-guard         Run deterministic AI/agent security diff rules (zero API cost)',
       '  --non-interactive  Fail closed without prompting on HIGH/BLOCKED findings',
       '  --allow-override   Allow interactive TTY override prompt on BLOCKED findings',
       '  --reason <intent>  Optional intent/reason recorded in .diff-veto/audit.jsonl',
@@ -483,13 +535,14 @@ export function getHelpText(version, command = 'help') {
       `diff-veto v${version} - wrap a command with pre-run checkpoint and post-run policy gate`,
       '',
       'Usage:',
-      '  diff-veto run --reason "<why>" [--agent "<name>"] [--auto-rollback] [--strict] [--non-interactive] [--allow-override] [--dir <path>] [--policy <path>] -- <command...>',
+      '  diff-veto run --reason "<why>" [--agent "<name>"] [--auto-rollback] [--strict] [--ai-guard] [--non-interactive] [--allow-override] [--dir <path>] [--policy <path>] -- <command...>',
       '',
       'Options:',
       '  --reason <why>     Required intent description recorded with the checkpoint and audit log',
       '  --agent <name>     Optional agent or actor name recorded in the audit log',
       '  --auto-rollback    Automatically roll back to the pre-run checkpoint if blocked or rejected',
       '  --strict           Treat MEDIUM risk findings as failures (exit 1)',
+      '  --ai-guard         Run deterministic AI/agent security diff rules (zero API cost)',
       '  --non-interactive  Fail closed without prompting on HIGH/BLOCKED findings',
       '  --allow-override   Allow interactive TTY override prompt on BLOCKED findings',
       '  --dir <path>       Target Git repository directory (default: current directory)',
@@ -505,21 +558,32 @@ export function getHelpText(version, command = 'help') {
 
   if (command === 'hook') {
     return [
-      `diff-veto v${version} - pre-write / pre-execution tool hook adapters`,
+      `diff-veto v${version} - Git lifecycle hooks and AI tool-call hook adapters`,
       '',
       'Usage:',
+      '  diff-veto hook install [--hook <pre-commit|pre-push|all>] [--strict] [--ai-guard] [--contract <path>] [--dir <path>] [--json]',
+      '  diff-veto hook uninstall [--hook <pre-commit|pre-push|all>] [--dir <path>] [--json]',
+      '  diff-veto hook status [--hook <pre-commit|pre-push|all>] [--dir <path>] [--json]',
       '  diff-veto hook claude-code [--dir <path>] [--policy <path>]',
       '',
-      'Adapters:',
+      'Subcommands:',
+      '  install          Idempotently install/chain managed pre-commit and/or pre-push hooks',
+      '  uninstall        Remove only managed diff-veto blocks (deletes solely-managed files)',
+      '  status           Report installation state and flags for managed Git hooks',
       '  claude-code      Read Claude Code JSON tool-call payload from stdin and emit JSON decision',
       '',
       'Options:',
-      '  --dir <path>     Target Git repository directory (default: current directory)',
-      '  --policy <path>  Path to a custom policy JSON file',
-      '  -h, --help       Show help',
+      '  --hook <name>      Target hook: pre-commit, pre-push, or all (default: all)',
+      '  --strict           Pass --strict to diff-veto check inside the hook (install only)',
+      '  --ai-guard         Pass --ai-guard to diff-veto check inside the hook (install only)',
+      '  --contract <path>  Pass --contract <path> to diff-veto check inside the hook (install only)',
+      '  --dir <path>       Target Git repository directory (default: current directory)',
+      '  --policy <path>    Path to a custom policy JSON file (claude-code only)',
+      '  --json             Output hook lifecycle result as JSON',
+      '  -h, --help         Show help',
       '',
       'Exit codes:',
-      '  0  Valid hook evaluation completed (decision written to stdout as JSON)',
+      '  0  Success',
       '  2  Invalid flags, invalid/empty stdin JSON, invalid policy, or non-Git directory',
     ].join('\n');
   }
@@ -585,10 +649,10 @@ export function getHelpText(version, command = 'help') {
     '',
     'Usage:',
     '  diff-veto init [--dir <path>] [--force]',
-    '  diff-veto check [--dir <path>] [--policy <path>] [--contract <path>] [--json] [--strict] [--non-interactive] [--allow-override]',
+    '  diff-veto check [--dir <path>] [--policy <path>] [--contract <path>] [--json] [--strict] [--ai-guard] [--non-interactive] [--allow-override]',
     '  diff-veto contract init|status|verify [options]',
-    '  diff-veto run --reason "<why>" [--agent "<name>"] [--auto-rollback] [--strict] [--non-interactive] [--allow-override] [--dir <path>] [--policy <path>] -- <command...>',
-    '  diff-veto hook claude-code [--dir <path>] [--policy <path>]',
+    '  diff-veto run --reason "<why>" [--agent "<name>"] [--auto-rollback] [--strict] [--ai-guard] [--non-interactive] [--allow-override] [--dir <path>] [--policy <path>] -- <command...>',
+    '  diff-veto hook install|uninstall|status|claude-code [options]',
     '  diff-veto install-hook [--dir <path>]',
     '  diff-veto checkpoint [--dir <path>] [--reason "<intent>"] [--agent "<name>"]',
     '  diff-veto rollback <checkpoint-id> [--file <path>] [--dir <path>]',
@@ -601,7 +665,7 @@ export function getHelpText(version, command = 'help') {
     '  check         Inspect staged, unstaged, and untracked Git changes against policy',
     '  contract      Initialize, inspect, and verify intent-locked execution contracts',
     '  run           Checkpoint, run a command/agent, evaluate diffs, and optionally roll back',
-    '  hook          Evaluate AI agent tool-call JSON payloads before disk writes',
+    '  hook          Manage Git lifecycle hooks or run Claude Code pre-write hook adapter',
     '  install-hook  Install a portable Git pre-commit hook (backing up any existing hook)',
     '  checkpoint    Snapshot tracked + untracked files under refs/diff-veto/<id>',
     '  rollback      Restore a single file or entire working tree to a checkpoint',

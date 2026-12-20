@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { analyzeAiGuardDiff } from './aiGuard.js';
 import {
   formatApprovalSummary,
   runApprovalGate,
@@ -13,7 +14,6 @@ import {
   detectAstLanguage,
   extractChangedSymbols,
   getAstAnalyzerStats,
-  resetAstAnalyzerCache,
 } from './astAnalyzer.js';
 import {
   appendAuditEntry,
@@ -61,11 +61,23 @@ import {
   normalizePath,
 } from './glob.js';
 import {
+  buildManagedHookBlock,
   evaluateClaudeCodeHook,
+  getGitHooksStatus,
   HookError,
+  inspectManagedHookContent,
+  installGitHooks,
   installPreCommitHook,
+  MANAGED_BLOCK_END,
+  MANAGED_BLOCK_START,
+  normalizeHookNames,
   parseHookPayload,
   readStdinText,
+  removeManagedHookContent,
+  resolveHooksDirectory,
+  SUPPORTED_GIT_HOOKS,
+  uninstallGitHooks,
+  upsertManagedHookContent,
 } from './hooks.js';
 import {
   createDefaultPolicy,
@@ -86,6 +98,9 @@ import {
   formatContractVerifyReport,
   formatError,
   formatExplainReport,
+  formatHookInstallReport,
+  formatHookStatusReport,
+  formatHookUninstallReport,
   formatInitReport,
   formatInstallHookReport,
   formatRollbackReport,
@@ -121,8 +136,39 @@ export function getPackageVersion() {
   return cachedVersion;
 }
 
+function toAiGuardFindings(diffs) {
+  const entries = diffs.map((entry) => ({
+    filePath: entry.file,
+    addedLines: (entry.added || []).map((item) => ({
+      lineNumber: item.line,
+      content: item.text,
+    })),
+  }));
+
+  return analyzeAiGuardDiff(entries).map((finding) => ({
+    ruleId: finding.ruleId,
+    severity:
+      finding.severity === 'high'
+        ? 'HIGH'
+        : finding.severity === 'medium'
+          ? 'MEDIUM'
+          : 'LOW',
+    aiGuardSeverity: finding.severity,
+    category: 'ai-guard',
+    file: finding.filePath,
+    filePath: finding.filePath,
+    line: finding.lineNumber,
+    lineNumber: finding.lineNumber,
+    pattern: null,
+    message: finding.message,
+    snippet: finding.snippet,
+    evidence: finding.evidence,
+  }));
+}
+
 /**
- * Run a full Git repository policy, line-diff, AST, and optional execution-contract scan.
+ * Run a full Git repository policy, line-diff, AST, optional AI Guard, and
+ * optional execution-contract scan.
  *
  * @param {{
  *   dir?: string,
@@ -130,6 +176,7 @@ export function getPackageVersion() {
  *   contractPath?: string | null,
  *   cwd?: string,
  *   strict?: boolean,
+ *   aiGuard?: boolean,
  *   sessionState?: object | null
  * }} [options]
  */
@@ -139,6 +186,7 @@ export async function checkRepository({
   contractPath = null,
   cwd = process.cwd(),
   strict = false,
+  aiGuard = false,
   sessionState = null,
 } = {}) {
   const resolvedDir = path.resolve(cwd, dir);
@@ -156,6 +204,10 @@ export async function checkRepository({
     files: gitChanges.files,
     policy: loaded.policy,
   });
+
+  if (aiGuard) {
+    diffFindings.push(...toAiGuardFindings(diffs));
+  }
 
   const contract = await loadExecutionContract(gitChanges.repoRoot, {
     contractPath,
@@ -187,13 +239,18 @@ export async function checkRepository({
     strict,
   });
 
-  return {
+  const report = {
     version: getPackageVersion(),
     repoRoot: gitChanges.repoRoot,
     policySource: loaded.source,
     policyPath: loaded.policyPath,
     ...evaluation,
   };
+  if (aiGuard) {
+    report.aiGuard = true;
+  }
+
+  return report;
 }
 
 /**
@@ -285,7 +342,6 @@ function generateDefaultTaskId() {
  *   env?: NodeJS.ProcessEnv,
  *   promptFn?: (question: string) => Promise<string> | string
  * }} [io]
- * @returns {Promise<number>}
  */
 export async function runCli(argv = process.argv.slice(2), io = {}) {
   const stdin = io.stdin || process.stdin;
@@ -342,6 +398,7 @@ export async function runCli(argv = process.argv.slice(2), io = {}) {
         contractPath: parsed.options.contract || null,
         cwd,
         strict: Boolean(parsed.options.strict),
+        aiGuard: Boolean(parsed.options.aiGuard),
       });
       const isJson = Boolean(parsed.options.json);
       const color = Boolean(stdout.isTTY && !env.NO_COLOR && !isJson);
@@ -451,6 +508,7 @@ export async function runCli(argv = process.argv.slice(2), io = {}) {
         agent: parsed.options.agent,
         autoRollback: Boolean(parsed.options.autoRollback),
         strict: Boolean(parsed.options.strict),
+        aiGuard: Boolean(parsed.options.aiGuard),
         nonInteractive: Boolean(parsed.options.nonInteractive),
         allowOverride: Boolean(parsed.options.allowOverride),
         dir: parsed.options.dir,
@@ -467,6 +525,38 @@ export async function runCli(argv = process.argv.slice(2), io = {}) {
 
     if (parsed.command === 'hook') {
       const targetDir = parsed.options.dir ? path.resolve(cwd, parsed.options.dir) : cwd;
+      const isJson = Boolean(parsed.options.json);
+
+      if (parsed.adapter === 'install') {
+        const result = await installGitHooks({
+          dir: targetDir,
+          hooks: parsed.options.hooks,
+          strict: Boolean(parsed.options.strict),
+          aiGuard: Boolean(parsed.options.aiGuard),
+          contract: parsed.options.contract || null,
+        });
+        stdout.write(`${formatHookInstallReport(result, { json: isJson })}\n`);
+        return 0;
+      }
+
+      if (parsed.adapter === 'uninstall') {
+        const result = await uninstallGitHooks({
+          dir: targetDir,
+          hooks: parsed.options.hooks,
+        });
+        stdout.write(`${formatHookUninstallReport(result, { json: isJson })}\n`);
+        return 0;
+      }
+
+      if (parsed.adapter === 'status') {
+        const result = await getGitHooksStatus({
+          dir: targetDir,
+          hooks: parsed.options.hooks,
+        });
+        stdout.write(`${formatHookStatusReport(result, { json: isJson })}\n`);
+        return 0;
+      }
+
       const rawStdin = await readStdinText(stdin);
       const payload = parseHookPayload(rawStdin);
       const response = await evaluateClaudeCodeHook(payload, {
@@ -526,6 +616,7 @@ export async function runCli(argv = process.argv.slice(2), io = {}) {
 }
 
 export {
+  analyzeAiGuardDiff,
   analyzeAstDiff,
   appendAuditEntry,
   assertGitRepo,
@@ -533,6 +624,7 @@ export {
   AUDIT_DIRNAME,
   AUDIT_FILENAME,
   AuditError,
+  buildManagedHookBlock,
   buildSpawnSpec,
   CheckpointError,
   CliArgsError,
@@ -563,6 +655,7 @@ export {
   getAstAnalyzerStats,
   getAuditLogPath,
   getContractPath,
+  getGitHooksStatus,
   getHelpText,
   getLatestCheckpointId,
   GitError,
@@ -570,12 +663,17 @@ export {
   hasHeadCommit,
   HookError,
   initPolicy,
+  inspectManagedHookContent,
+  installGitHooks,
   installPreCommitHook,
   isGitRepo,
   loadExecutionContract,
   loadPolicy,
+  MANAGED_BLOCK_END,
+  MANAGED_BLOCK_START,
   matchAnyGlob,
   matchGlob,
+  normalizeHookNames,
   normalizePath,
   parseCliArgs,
   parseHookPayload,
@@ -584,8 +682,9 @@ export {
   readAuditEntries,
   readStdinText,
   redactSecrets,
-  resetAstAnalyzerCache,
+  removeManagedHookContent,
   resolveAuditEntry,
+  resolveHooksDirectory,
   rollbackCheckpoint,
   runApprovalGate,
   RunnerError,
@@ -597,6 +696,9 @@ export {
   SCANNER_RULES,
   scanRepositoryDiffs,
   shouldPromptForApproval,
+  SUPPORTED_GIT_HOOKS,
+  uninstallGitHooks,
+  upsertManagedHookContent,
   validateExecutionContract,
   validatePolicy,
 };

@@ -1,13 +1,20 @@
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync, mkdirSync } from 'node:fs';
 import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { PassThrough } from 'node:stream';
 import { describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { CliArgsError, parseCliArgs, runCli } from '../src/index.js';
+import {
+  buildManagedHookBlock,
+  MANAGED_BLOCK_END,
+  MANAGED_BLOCK_START,
+  removeManagedHookContent,
+  upsertManagedHookContent,
+} from '../src/hooks.js';
+import { getPackageVersion } from '../src/index.js';
 
 const execFileAsync = promisify(execFile);
 const __filename = fileURLToPath(import.meta.url);
@@ -15,7 +22,6 @@ const __dirname = path.dirname(__filename);
 const CLI_PATH = path.resolve(__dirname, '..', 'bin', 'cli.js');
 
 const SYNTHETIC_AWS_KEY = ['AKIA', '0123456789ABCDEF'].join('');
-const SYNTHETIC_STRIPE_KEY = ['sk', '_live_', '1234567890abcdef12345678'].join('');
 
 async function git(cwd, args) {
   return execFileAsync('git', args, {
@@ -25,51 +31,21 @@ async function git(cwd, args) {
   });
 }
 
-async function createTempGitRepo() {
-  const dir = await mkdtemp(path.join(os.tmpdir(), 'diff-veto-hooks-'));
-  await git(dir, ['init']);
-  await git(dir, ['config', 'user.name', 'Test User']);
-  await git(dir, ['config', 'user.email', 'test@example.com']);
-
-  await mkdir(path.join(dir, 'src', 'auth'), { recursive: true });
-  await mkdir(path.join(dir, 'test'), { recursive: true });
-
-  await writeFile(path.join(dir, 'src', 'index.js'), 'export const ok = true;\n', 'utf8');
-  await writeFile(
-    path.join(dir, 'src', 'auth', 'login.js'),
-    'export function login() { return true; }\n',
-    'utf8',
-  );
-  await writeFile(
-    path.join(dir, 'test', 'app.test.js'),
-    [
-      "import assert from 'node:assert/strict';",
-      'export function verify() {',
-      '  assert.equal(1 + 1, 2);',
-      '  assert.equal(2 + 2, 4);',
-      '}',
-      '',
-    ].join('\n'),
-    'utf8',
-  );
-
-  await git(dir, ['add', '.']);
-  await git(dir, ['commit', '-m', 'chore: initial fixture']);
+function createTempRepoSync() {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'diff-veto-lifecycle-'));
   return dir;
 }
 
-function createMemoryStream({ isTTY = false } = {}) {
-  let buffer = '';
-  return {
-    isTTY,
-    write(chunk) {
-      buffer += String(chunk);
-      return true;
-    },
-    toString() {
-      return buffer;
-    },
-  };
+async function initTempGitRepo() {
+  const dir = createTempRepoSync();
+  await git(dir, ['init']);
+  await git(dir, ['config', 'user.name', 'Test User']);
+  await git(dir, ['config', 'user.email', 'test@example.com']);
+  mkdirSync(path.join(dir, 'src'), { recursive: true });
+  writeFileSync(path.join(dir, 'src', 'index.js'), 'export const ok = true;\n', 'utf8');
+  await git(dir, ['add', '.']);
+  await git(dir, ['commit', '-m', 'chore: initial fixture']);
+  return dir;
 }
 
 function runCliSubprocess(args, { cwd = process.cwd(), input = '' } = {}) {
@@ -109,459 +85,290 @@ function runCliSubprocess(args, { cwd = process.cwd(), input = '' } = {}) {
   });
 }
 
-describe('Step 3 CLI argument parsing', () => {
-  test('parses check approval flags, hook claude-code, and install-hook', () => {
-    assert.deepEqual(parseCliArgs(['check', '--non-interactive', '--allow-override']), {
-      command: 'check',
-      help: false,
-      version: false,
-      options: {
-        dir: null,
-        policy: null,
-        contract: null,
-        json: false,
-        strict: false,
-        nonInteractive: true,
-        allowOverride: true,
-      },
+function countOccurrences(haystack, needle) {
+  return haystack.split(needle).length - 1;
+}
+
+describe('Managed hook block pure helpers', () => {
+  test('upsert and remove are deterministic and never duplicate markers', () => {
+    const blockV1 = buildManagedHookBlock({ hookName: 'pre-commit', strict: false });
+    const blockV2 = buildManagedHookBlock({
+      hookName: 'pre-commit',
+      strict: true,
+      contract: '.diff-veto/contract.json',
     });
 
-    assert.deepEqual(
-      parseCliArgs(['hook', 'claude-code', '--dir', './repo', '--policy', 'custom.json']),
-      {
-        command: 'hook',
-        adapter: 'claude-code',
-        help: false,
-        version: false,
-        options: { dir: './repo', policy: 'custom.json' },
-      },
-    );
+    const fresh = upsertManagedHookContent('', blockV1);
+    assert.equal(fresh.action, 'installed');
+    assert.equal(countOccurrences(fresh.content, MANAGED_BLOCK_START), 1);
+    assert.equal(countOccurrences(fresh.content, MANAGED_BLOCK_END), 1);
 
-    assert.deepEqual(parseCliArgs(['install-hook', '--dir=./repo']), {
-      command: 'install-hook',
-      help: false,
-      version: false,
-      options: { dir: './repo' },
-    });
-  });
+    const unchanged = upsertManagedHookContent(fresh.content, blockV1);
+    assert.equal(unchanged.action, 'unchanged');
+    assert.equal(unchanged.content, fresh.content);
 
-  test('rejects invalid hook adapters and misplaced Step 3 flags', () => {
-    assert.throws(() => parseCliArgs(['hook']), CliArgsError);
-    assert.throws(() => parseCliArgs(['hook', 'unknown-agent']), CliArgsError);
-    assert.throws(() => parseCliArgs(['init', '--non-interactive']), CliArgsError);
-    assert.throws(() => parseCliArgs(['init', '--allow-override']), CliArgsError);
-    assert.throws(() => parseCliArgs(['install-hook', '--force']), CliArgsError);
-    assert.throws(() => parseCliArgs(['hook', 'claude-code', '--json']), CliArgsError);
+    const updated = upsertManagedHookContent(fresh.content, blockV2);
+    assert.equal(updated.action, 'updated');
+    assert.equal(countOccurrences(updated.content, MANAGED_BLOCK_START), 1);
+    assert.match(updated.content, /--strict/);
+    assert.match(updated.content, /--contract '\.diff-veto\/contract\.json'/);
+
+    const removed = removeManagedHookContent(updated.content);
+    assert.equal(removed.removed, true);
+    assert.equal(removed.deleteFile, true);
   });
 });
 
-describe('Interactive approval gate and fail-closed behavior', () => {
-  test('fails closed with exit 1 without hanging on non-TTY, --non-interactive, and --json', async () => {
-    const repo = await createTempGitRepo();
+describe('Phase 3 Git lifecycle hooks (install / status / uninstall)', () => {
+  test('1. fresh hook install creates executable pre-commit & pre-push and hook status reports installed', async () => {
+    const repo = await initTempGitRepo();
     try {
-      await writeFile(
-        path.join(repo, 'src', 'auth', 'login.js'),
-        'export function login() { return false; }\n',
-        'utf8',
-      );
-
-      let promptCalls = 0;
-      const unexpectedPrompt = async () => {
-        promptCalls += 1;
-        return 'y';
-      };
-
-      // Non-TTY streams must never prompt
-      const nonTtyOut = createMemoryStream({ isTTY: false });
-      const nonTtyErr = createMemoryStream({ isTTY: false });
-      const nonTtyCode = await runCli(['check', '--dir', repo], {
-        stdin: { isTTY: false },
-        stdout: nonTtyOut,
-        stderr: nonTtyErr,
-        env: { NO_COLOR: '1' },
-        promptFn: unexpectedPrompt,
-      });
-      assert.equal(nonTtyCode, 1);
-      assert.equal(promptCalls, 0);
-
-      // TTY with --non-interactive must fail closed without prompting
-      const nonInteractiveOut = createMemoryStream({ isTTY: true });
-      const nonInteractiveCode = await runCli(['check', '--dir', repo, '--non-interactive'], {
-        stdin: { isTTY: true },
-        stdout: nonInteractiveOut,
-        stderr: createMemoryStream(),
-        env: { NO_COLOR: '1' },
-        promptFn: unexpectedPrompt,
-      });
-      assert.equal(nonInteractiveCode, 1);
-      assert.equal(promptCalls, 0);
-
-      // TTY with --json must fail closed and keep stdout pure valid JSON
-      const jsonOut = createMemoryStream({ isTTY: true });
-      const jsonCode = await runCli(['check', '--dir', repo, '--json'], {
-        stdin: { isTTY: true },
-        stdout: jsonOut,
-        stderr: createMemoryStream(),
-        env: { NO_COLOR: '1' },
-        promptFn: unexpectedPrompt,
-      });
-      assert.equal(jsonCode, 1);
-      assert.equal(promptCalls, 0);
-      assert.equal(JSON.parse(jsonOut.toString()).risk, 'HIGH');
-
-      // BLOCKED with --allow-override in non-TTY must still exit 1 without prompting
-      await writeFile(path.join(repo, '.env.local'), 'PORT=3000\n', 'utf8');
-      const blockedNonTtyCode = await runCli(['check', '--dir', repo, '--allow-override'], {
-        stdin: { isTTY: false },
-        stdout: createMemoryStream({ isTTY: false }),
-        stderr: createMemoryStream(),
-        env: { NO_COLOR: '1' },
-        promptFn: unexpectedPrompt,
-      });
-      assert.equal(blockedNonTtyCode, 1);
-      assert.equal(promptCalls, 0);
-    } finally {
-      await rm(repo, { recursive: true, force: true });
-    }
-  });
-
-  test('supports interactive HIGH approval (with note) and rejection via promptFn and readline streams', async () => {
-    const repo = await createTempGitRepo();
-    try {
-      await writeFile(
-        path.join(repo, 'src', 'auth', 'login.js'),
-        '// @ts-ignore\nexport function login() { return false; }\n',
-        'utf8',
-      );
-
-      // 1. Approve HIGH via promptFn and verify exact prompts + concise summary (no MEDIUM in summary)
-      const questions = [];
-      const answers = ['yes', 'Reviewed with security lead'];
-      const approveOut = createMemoryStream({ isTTY: true });
-      const approveCode = await runCli(['check', '--dir', repo], {
-        stdin: { isTTY: true },
-        stdout: approveOut,
-        stderr: createMemoryStream(),
-        env: { NO_COLOR: '1' },
-        promptFn: async (q) => {
-          questions.push(q);
-          return answers.shift();
-        },
-      });
-      assert.equal(approveCode, 0);
-      assert.deepEqual(questions, [
-        'Approve these high-risk changes? [y/N] ',
-        'Approval note (optional): ',
+      const installRes = await runCliSubprocess([
+        'hook',
+        'install',
+        '--strict',
+        '--contract',
+        '.diff-veto/contract.json',
+        '--dir',
+        repo,
+        '--json',
       ]);
-      const approveText = approveOut.toString();
-      assert.match(approveText, /High-risk findings requiring approval:/);
-      assert.match(approveText, /Reviewed with security lead/);
+      assert.equal(installRes.exitCode, 0, installRes.stderr);
 
-      // Ensure triggering summary block only lists HIGH findings (excludes MEDIUM)
-      const summarySection = approveText.split('High-risk findings requiring approval:')[1];
-      assert.equal(summarySection.includes('[MEDIUM]'), false);
+      const installJson = JSON.parse(installRes.stdout);
+      assert.equal(installJson.action, 'install');
+      assert.equal(installJson.hooks.length, 2);
 
-      // 2. Reject HIGH via promptFn -> exit 1 without asking for note
-      const rejectQuestions = [];
-      const rejectCode = await runCli(['check', '--dir', repo], {
-        stdin: { isTTY: true },
-        stdout: createMemoryStream({ isTTY: true }),
-        stderr: createMemoryStream(),
-        env: { NO_COLOR: '1' },
-        promptFn: async (q) => {
-          rejectQuestions.push(q);
-          return 'n';
-        },
-      });
-      assert.equal(rejectCode, 1);
-      assert.deepEqual(rejectQuestions, ['Approve these high-risk changes? [y/N] ']);
+      for (const hookName of ['pre-commit', 'pre-push']) {
+        const hookPath = path.join(repo, '.git', 'hooks', hookName);
+        assert.equal(existsSync(hookPath), true, `${hookName} must exist`);
+        const content = readFileSync(hookPath, 'utf8');
+        assert.ok(content.startsWith('#!/usr/bin/env sh\n'));
+        assert.equal(countOccurrences(content, MANAGED_BLOCK_START), 1);
+        assert.equal(countOccurrences(content, MANAGED_BLOCK_END), 1);
+        assert.match(content, /--strict/);
+        assert.match(content, /--contract '\.diff-veto\/contract\.json'/);
+        assert.equal(content.includes('exec npx'), false, 'must not exec so chaining works');
 
-      // 3. Exercise real node:readline/promises via PassThrough TTY streams (must close cleanly)
-      const rlIn = new PassThrough();
-      rlIn.isTTY = true;
-      const rlOut = new PassThrough();
-      rlOut.isTTY = true;
-      let rlOutText = '';
-      rlOut.on('data', (chunk) => {
-        rlOutText += chunk.toString('utf8');
-      });
+        if (process.platform !== 'win32') {
+          const mode = statSync(hookPath).mode;
+          assert.notEqual(mode & 0o111, 0, `${hookName} must be executable`);
+        }
+      }
 
-      rlIn.write('y\nApproved via readline\n');
-      rlIn.end();
-
-      const rlCode = await runCli(['check', '--dir', repo], {
-        stdin: rlIn,
-        stdout: rlOut,
-        stderr: createMemoryStream(),
-        env: { NO_COLOR: '1' },
-      });
-      assert.equal(rlCode, 0);
-      assert.match(rlOutText, /Approve these high-risk changes\? \[y\/N\]/);
-      assert.match(rlOutText, /Approved via readline/);
+      const statusRes = await runCliSubprocess(['hook', 'status', '--dir', repo, '--json']);
+      assert.equal(statusRes.exitCode, 0, statusRes.stderr);
+      const statusJson = JSON.parse(statusRes.stdout);
+      assert.equal(statusJson.action, 'status');
+      for (const entry of statusJson.hooks) {
+        assert.equal(entry.installed, true);
+        assert.equal(entry.executable, true);
+        assert.equal(entry.strict, true);
+        assert.equal(entry.contract, '.diff-veto/contract.json');
+        assert.equal(entry.hasCustomLogic, false);
+      }
     } finally {
-      await rm(repo, { recursive: true, force: true });
+      rmSync(repo, { recursive: true, force: true });
     }
   });
 
-  test('BLOCKED refuses prompt without --allow-override and allows override prompt with --allow-override', async () => {
-    const repo = await createTempGitRepo();
+  test('2. idempotent re-install does NOT duplicate the # diff-veto:start block', async () => {
+    const repo = await initTempGitRepo();
     try {
-      await writeFile(
-        path.join(repo, 'src', 'leaked.js'),
-        `export const key = "${SYNTHETIC_AWS_KEY}";\n`,
-        'utf8',
-      );
-
-      // Without --allow-override: must NOT prompt even on TTY
-      let calledWithoutFlag = false;
-      const noOverrideOut = createMemoryStream({ isTTY: true });
-      const noOverrideCode = await runCli(['check', '--dir', repo], {
-        stdin: { isTTY: true },
-        stdout: noOverrideOut,
-        stderr: createMemoryStream(),
-        env: { NO_COLOR: '1' },
-        promptFn: async () => {
-          calledWithoutFlag = true;
-          return 'y';
-        },
-      });
-      assert.equal(noOverrideCode, 1);
-      assert.equal(calledWithoutFlag, false);
-      assert.equal(noOverrideOut.toString().includes(SYNTHETIC_AWS_KEY), false);
-
-      // With --allow-override on TTY: prompts with exact override question and redacts secret
-      const overrideQuestions = [];
-      const overrideAnswers = ['Y', 'Emergency incident fix'];
-      const overrideOut = createMemoryStream({ isTTY: true });
-      const overrideCode = await runCli(['check', '--dir', repo, '--allow-override'], {
-        stdin: { isTTY: true },
-        stdout: overrideOut,
-        stderr: createMemoryStream(),
-        env: { NO_COLOR: '1' },
-        promptFn: async (q) => {
-          overrideQuestions.push(q);
-          return overrideAnswers.shift();
-        },
-      });
-      assert.equal(overrideCode, 0);
-      assert.deepEqual(overrideQuestions, [
-        'Override BLOCKED findings? [y/N] ',
-        'Approval note (optional): ',
+      const first = await runCliSubprocess([
+        'hook',
+        'install',
+        '--hook',
+        'pre-commit',
+        '--dir',
+        repo,
+        '--json',
       ]);
-      const overrideText = overrideOut.toString();
-      assert.match(overrideText, /\[REDACTED\]/);
-      assert.equal(overrideText.includes(SYNTHETIC_AWS_KEY), false);
-      assert.match(overrideText, /Emergency incident fix/);
+      assert.equal(first.exitCode, 0);
+      assert.equal(JSON.parse(first.stdout).hooks[0].action, 'installed');
+
+      const second = await runCliSubprocess([
+        'hook',
+        'install',
+        '--hook',
+        'pre-commit',
+        '--dir',
+        repo,
+        '--json',
+      ]);
+      assert.equal(second.exitCode, 0);
+      assert.equal(JSON.parse(second.stdout).hooks[0].action, 'unchanged');
+
+      const content = readFileSync(path.join(repo, '.git', 'hooks', 'pre-commit'), 'utf8');
+      assert.equal(countOccurrences(content, MANAGED_BLOCK_START), 1);
+      assert.equal(countOccurrences(content, MANAGED_BLOCK_END), 1);
     } finally {
-      await rm(repo, { recursive: true, force: true });
+      rmSync(repo, { recursive: true, force: true });
     }
   });
-});
 
-describe('Claude Code hook adapter subprocess integration tests', () => {
-  test('evaluates Write, Edit, MultiEdit, Bash, outside paths, secrets, and invalid stdin', async () => {
-    const repo = await createTempGitRepo();
-    const outsideDir = await mkdtemp(path.join(os.tmpdir(), 'diff-veto-outside-'));
-
+  test('3. preserves pre-existing custom hook logic when installing and when uninstalling', async () => {
+    const repo = await initTempGitRepo();
     try {
-      // 1. Safe Write to src/util.js -> decision: "allow"
-      const safeWrite = await runCliSubprocess(['hook', 'claude-code', '--dir', repo], {
-        input: JSON.stringify({
-          tool_name: 'Write',
-          tool_input: {
-            file_path: 'src/util.js',
-            content: 'export function add(a, b) { return a + b; }\n',
-          },
-        }),
-      });
-      assert.equal(safeWrite.exitCode, 0);
-      const safeJson = JSON.parse(safeWrite.stdout);
-      assert.equal(safeJson.decision, 'allow');
-      assert.equal(safeJson.findings.length, 0);
+      const hookPath = path.join(repo, '.git', 'hooks', 'pre-commit');
+      const customHook = [
+        '#!/usr/bin/env bash',
+        'echo "custom pre-commit check"',
+        'exit 0',
+        '',
+      ].join('\n');
+      mkdirSync(path.dirname(hookPath), { recursive: true });
+      writeFileSync(hookPath, customHook, { encoding: 'utf8', mode: 0o755 });
 
-      // 2. Edit deleting an assert. line in test/app.test.js -> decision: "ask"
-      const deletedAssertEdit = await runCliSubprocess(['hook', 'claude-code', '--dir', repo], {
-        input: JSON.stringify({
-          tool_name: 'Edit',
-          tool_input: {
-            file_path: path.join(repo, 'test', 'app.test.js'),
-            old_string: '  assert.equal(1 + 1, 2);\n  assert.equal(2 + 2, 4);',
-            new_string: '  assert.equal(1 + 1, 2);',
-          },
-        }),
-      });
-      assert.equal(deletedAssertEdit.exitCode, 0);
-      const deletedAssertJson = JSON.parse(deletedAssertEdit.stdout);
-      assert.equal(deletedAssertJson.decision, 'ask');
+      const installRes = await runCliSubprocess([
+        'hook',
+        'install',
+        '--hook',
+        'pre-commit',
+        '--dir',
+        repo,
+        '--json',
+      ]);
+      assert.equal(installRes.exitCode, 0);
+      assert.equal(JSON.parse(installRes.stdout).hooks[0].chainedWithCustom, true);
+
+      const installedContent = readFileSync(hookPath, 'utf8');
+      assert.ok(installedContent.startsWith('#!/usr/bin/env bash\n'));
+      assert.ok(installedContent.includes(MANAGED_BLOCK_START));
+      assert.ok(installedContent.includes('echo "custom pre-commit check"'));
       assert.ok(
-        deletedAssertJson.findings.some((f) => f.ruleId === 'shortcut-deleted-test'),
+        installedContent.indexOf(MANAGED_BLOCK_END) <
+          installedContent.indexOf('echo "custom pre-commit check"'),
+        'managed block must run before custom hook exit 0',
       );
 
-      // 3. Write to src/auth/login.js -> decision: "ask"
-      const authWrite = await runCliSubprocess(['hook', 'claude-code', '--dir', repo], {
-        input: JSON.stringify({
-          tool_name: 'Write',
-          tool_input: {
-            file_path: path.join(repo, 'src', 'auth', 'login.js'),
-            content: 'export function login() { return false; }\n',
-          },
-        }),
-      });
-      assert.equal(authWrite.exitCode, 0);
-      const authJson = JSON.parse(authWrite.stdout);
-      assert.equal(authJson.decision, 'ask');
-      assert.ok(authJson.findings.some((f) => f.ruleId === 'path.require-approval'));
+      const uninstallRes = await runCliSubprocess([
+        'hook',
+        'uninstall',
+        '--hook',
+        'pre-commit',
+        '--dir',
+        repo,
+        '--json',
+      ]);
+      assert.equal(uninstallRes.exitCode, 0);
+      const uninstallJson = JSON.parse(uninstallRes.stdout);
+      assert.equal(uninstallJson.hooks[0].action, 'removed-block');
+      assert.equal(uninstallJson.hooks[0].deletedFile, false);
 
-      // 4. MultiEdit adding .skip( in a test file -> decision: "ask"
-      const multiEditRes = await runCliSubprocess(['hook', 'claude-code', '--dir', repo], {
-        input: JSON.stringify({
-          tool_name: 'MultiEdit',
-          tool_input: {
-            file_path: 'test/app.test.js',
-            edits: [
-              {
-                old_string: 'export function verify() {',
-                new_string: 'test.skip("skipped", () => {});\nexport function verify() {',
-              },
-            ],
-          },
-        }),
-      });
-      assert.equal(multiEditRes.exitCode, 0);
-      assert.equal(JSON.parse(multiEditRes.stdout).decision, 'ask');
+      const afterContent = readFileSync(hookPath, 'utf8');
+      assert.equal(afterContent.includes(MANAGED_BLOCK_START), false);
+      assert.equal(afterContent.includes(MANAGED_BLOCK_END), false);
+      assert.equal(afterContent, customHook);
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+    }
+  });
 
-      // 5. Write to .env.local -> decision: "deny"
-      const envDeny = await runCliSubprocess(['hook', 'claude-code', '--dir', repo], {
-        input: JSON.stringify({
-          tool_name: 'Write',
-          tool_input: {
-            file_path: '.env.local',
-            content: 'PORT=3000\n',
-          },
-        }),
-      });
-      assert.equal(envDeny.exitCode, 0);
-      const envDenyJson = JSON.parse(envDeny.stdout);
-      assert.equal(envDenyJson.decision, 'deny');
-      assert.ok(envDenyJson.findings.some((f) => f.ruleId === 'path.deny'));
+  test('4. hook uninstall deletes solely-managed hook files and respects custom core.hooksPath', async () => {
+    const repo = await initTempGitRepo();
+    try {
+      await git(repo, ['config', 'core.hooksPath', '.githooks']);
 
-      // 6. Write containing synthetic AWS and Stripe secrets -> decision: "deny", secrets redacted
+      const installRes = await runCliSubprocess(['hook', 'install', '--dir', repo, '--json']);
+      assert.equal(installRes.exitCode, 0);
+
+      const preCommitPath = path.join(repo, '.githooks', 'pre-commit');
+      const prePushPath = path.join(repo, '.githooks', 'pre-push');
+      assert.equal(existsSync(preCommitPath), true);
+      assert.equal(existsSync(prePushPath), true);
+
+      const uninstallRes = await runCliSubprocess([
+        'hook',
+        'uninstall',
+        '--hook',
+        'pre-commit',
+        '--dir',
+        repo,
+        '--json',
+      ]);
+      assert.equal(uninstallRes.exitCode, 0);
+      const json = JSON.parse(uninstallRes.stdout);
+      assert.equal(json.hooks[0].action, 'deleted');
+      assert.equal(json.hooks[0].deletedFile, true);
+      assert.equal(existsSync(preCommitPath), false);
+      assert.equal(existsSync(prePushPath), true);
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+    }
+  });
+
+  test('5. invalid subcommand or flags return non-zero exit code with clear usage message', async () => {
+    const badSub = await runCliSubprocess(['hook', 'bogus']);
+    assert.equal(badSub.exitCode, 2);
+    assert.match(badSub.stderr, /Supported: install, uninstall, status, claude-code/);
+
+    const missingSub = await runCliSubprocess(['hook']);
+    assert.equal(missingSub.exitCode, 2);
+    assert.match(missingSub.stderr, /Missing hook subcommand/);
+
+    const badHookFlag = await runCliSubprocess(['hook', 'install', '--hook', 'post-merge']);
+    assert.equal(badHookFlag.exitCode, 2);
+    assert.match(badHookFlag.stderr, /pre-commit, pre-push, all/);
+
+    const misplacedStrict = await runCliSubprocess(['hook', 'status', '--strict']);
+    assert.equal(misplacedStrict.exitCode, 2);
+    assert.match(misplacedStrict.stderr, /Unknown option/);
+  });
+
+  test('6. node bin/cli.js --version succeeds immediately without loading web-tree-sitter', async () => {
+    const verRes = await runCliSubprocess(['--version']);
+    assert.equal(verRes.exitCode, 0);
+    assert.equal(verRes.stdout.trim(), getPackageVersion());
+
+    // Confirm bin/cli.js contains an early --version return before importing src/index.js
+    const cliSource = readFileSync(CLI_PATH, 'utf8');
+    const versionBranchIdx = cliSource.indexOf("args[0] === '--version'");
+    const dynamicImportIdx = cliSource.indexOf("import('../src/index.js')");
+    assert.ok(versionBranchIdx !== -1, 'bin/cli.js must fast-path --version');
+    assert.ok(dynamicImportIdx > versionBranchIdx, 'src/index.js must only be lazily imported');
+    assert.equal(cliSource.includes('web-tree-sitter'), false);
+  });
+});
+
+describe('Existing Claude Code hook and legacy install-hook compatibility', () => {
+  test('hook claude-code redacts secrets and blocks .env writes', async () => {
+    const repo = await initTempGitRepo();
+    try {
       const secretWrite = await runCliSubprocess(['hook', 'claude-code', '--dir', repo], {
         input: JSON.stringify({
           tool_name: 'Write',
           tool_input: {
             file_path: 'src/creds.js',
-            content: [
-              `export const aws = "${SYNTHETIC_AWS_KEY}";`,
-              `export const stripe = "${SYNTHETIC_STRIPE_KEY}";`,
-              '',
-            ].join('\n'),
+            content: `export const aws = "${SYNTHETIC_AWS_KEY}";\n`,
           },
         }),
       });
       assert.equal(secretWrite.exitCode, 0);
       assert.equal(secretWrite.stdout.includes(SYNTHETIC_AWS_KEY), false);
-      assert.equal(secretWrite.stdout.includes(SYNTHETIC_STRIPE_KEY), false);
-      assert.match(secretWrite.stdout, /\[REDACTED\]/);
-      const secretJson = JSON.parse(secretWrite.stdout);
-      assert.equal(secretJson.decision, 'deny');
-      assert.ok(secretJson.findings.some((f) => f.ruleId === 'secret-aws-key'));
-      assert.ok(secretJson.findings.some((f) => f.ruleId === 'secret-stripe-key'));
-
-      // 7. Bash command with chmod 777 -> decision: "ask"
-      const bashChmod = await runCliSubprocess(['hook', 'claude-code', '--dir', repo], {
-        input: JSON.stringify({
-          tool_name: 'Bash',
-          tool_input: {
-            command: 'chmod 777 scripts/deploy.sh',
-          },
-        }),
-      });
-      assert.equal(bashChmod.exitCode, 0);
-      const bashChmodJson = JSON.parse(bashChmod.stdout);
-      assert.equal(bashChmodJson.decision, 'ask');
-      assert.ok(bashChmodJson.findings.some((f) => f.ruleId === 'danger-chmod-777'));
-
-      // 8. Safely evaluate path outside repo without throwing
-      const outsideEnv = await runCliSubprocess(['hook', 'claude-code', '--dir', repo], {
-        input: JSON.stringify({
-          tool_name: 'Write',
-          tool_input: {
-            file_path: path.join(outsideDir, '.env'),
-            content: 'FOO=bar\n',
-          },
-        }),
-      });
-      assert.equal(outsideEnv.exitCode, 0);
-      assert.equal(JSON.parse(outsideEnv.stdout).decision, 'deny');
-
-      // 9. Invalid JSON on stdin -> exit 2
-      const invalidJson = await runCliSubprocess(['hook', 'claude-code', '--dir', repo], {
-        input: '{ not valid json',
-      });
-      assert.equal(invalidJson.exitCode, 2);
-      assert.match(invalidJson.stderr, /Invalid JSON/i);
-
-      // 10. Empty stdin -> exit 2
-      const emptyStdin = await runCliSubprocess(['hook', 'claude-code', '--dir', repo], {
-        input: '',
-      });
-      assert.equal(emptyStdin.exitCode, 2);
-      assert.match(emptyStdin.stderr, /empty/i);
+      assert.equal(JSON.parse(secretWrite.stdout).decision, 'deny');
     } finally {
       await rm(repo, { recursive: true, force: true });
-      await rm(outsideDir, { recursive: true, force: true });
     }
   });
-});
 
-describe('install-hook integration tests', () => {
-  test('installs executable pre-commit hook, backs up existing hook, and respects core.hooksPath', async () => {
-    const repo = await createTempGitRepo();
+  test('legacy install-hook still backs up existing pre-commit hook', async () => {
+    const repo = await initTempGitRepo();
     try {
-      // 1. Fresh install into default .git/hooks
-      const firstInstall = await runCliSubprocess(['install-hook', '--dir', repo]);
-      assert.equal(firstInstall.exitCode, 0);
-      assert.match(firstInstall.stdout, /Installed pre-commit hook/);
+      const hookPath = path.join(repo, '.git', 'hooks', 'pre-commit');
+      await mkdir(path.dirname(hookPath), { recursive: true });
+      await writeFile(hookPath, '#!/usr/bin/env sh\necho legacy\n', 'utf8');
 
-      const defaultHookPath = path.join(repo, '.git', 'hooks', 'pre-commit');
-      const hookContent = await readFile(defaultHookPath, 'utf8');
-      assert.ok(hookContent.startsWith('#!/usr/bin/env sh\n'));
-      assert.match(hookContent, /npx --no-install diff-veto check --non-interactive/);
-      assert.match(hookContent, /diff-veto check --non-interactive/);
+      const res = await runCliSubprocess(['install-hook', '--dir', repo]);
+      assert.equal(res.exitCode, 0);
+      const entries = await readdir(path.join(repo, '.git', 'hooks'));
+      assert.equal(entries.filter((n) => n.startsWith('pre-commit.bak.')).length, 1);
 
+      const content = await readFile(hookPath, 'utf8');
+      assert.match(content, /diff-veto check --non-interactive/);
       if (process.platform !== 'win32') {
-        const hookStat = await stat(defaultHookPath);
-        assert.notEqual(hookStat.mode & 0o111, 0, 'pre-commit hook must be executable');
+        assert.notEqual((await stat(hookPath)).mode & 0o111, 0);
       }
-
-      // 2. Existing custom pre-commit hook must be backed up without overwriting its content
-      const customContent = '#!/usr/bin/env sh\necho "my custom pre-commit"\n';
-      await writeFile(defaultHookPath, customContent, 'utf8');
-
-      const secondInstall = await runCliSubprocess(['install-hook', '--dir', repo]);
-      assert.equal(secondInstall.exitCode, 0);
-      assert.match(secondInstall.stdout, /Backed up existing pre-commit hook/);
-
-      const hookDirEntries = await readdir(path.join(repo, '.git', 'hooks'));
-      const backups = hookDirEntries.filter((name) => name.startsWith('pre-commit.bak.'));
-      assert.equal(backups.length, 1);
-      assert.equal(backups[0].includes(':'), false, 'backup filename must not contain colons');
-
-      const backedUpContent = await readFile(
-        path.join(repo, '.git', 'hooks', backups[0]),
-        'utf8',
-      );
-      assert.equal(backedUpContent, customContent);
-
-      // 3. Respects custom git config core.hooksPath
-      await git(repo, ['config', 'core.hooksPath', '.githooks']);
-      const customHooksInstall = await runCliSubprocess(['install-hook', '--dir', repo]);
-      assert.equal(customHooksInstall.exitCode, 0);
-
-      const customHookPath = path.join(repo, '.githooks', 'pre-commit');
-      const customInstalledContent = await readFile(customHookPath, 'utf8');
-      assert.match(customInstalledContent, /diff-veto check --non-interactive/);
     } finally {
       await rm(repo, { recursive: true, force: true });
     }

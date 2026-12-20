@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { createInterface } from 'node:readline/promises';
+import { analyzeAiGuardDiff } from './aiGuard.js';
 import { runApprovalGate } from './approval.js';
 import { appendAuditEntry } from './audit.js';
 import { createCheckpoint, rollbackCheckpoint } from './checkpoint.js';
@@ -18,13 +19,42 @@ export class RunnerError extends Error {
   }
 }
 
+function toAiGuardFindings(diffs) {
+  const entries = diffs.map((entry) => ({
+    filePath: entry.file,
+    addedLines: (entry.added || []).map((item) => ({
+      lineNumber: item.line,
+      content: item.text,
+    })),
+  }));
+
+  return analyzeAiGuardDiff(entries).map((finding) => ({
+    ruleId: finding.ruleId,
+    severity:
+      finding.severity === 'high'
+        ? 'HIGH'
+        : finding.severity === 'medium'
+          ? 'MEDIUM'
+          : 'LOW',
+    aiGuardSeverity: finding.severity,
+    category: 'ai-guard',
+    file: finding.filePath,
+    filePath: finding.filePath,
+    line: finding.lineNumber,
+    lineNumber: finding.lineNumber,
+    pattern: null,
+    message: finding.message,
+    snippet: finding.snippet,
+    evidence: finding.evidence,
+  }));
+}
+
 /**
  * Build a cross-platform `spawn` command specification without shell string interpolation.
  * On Windows, `.cmd` and `.bat` scripts are launched safely via `cmd.exe /d /s /c` with an argument array.
  *
  * @param {string[]} commandArgs
  * @param {NodeJS.Platform} [platform]
- * @returns {{ file: string, args: string[] }}
  */
 export function buildSpawnSpec(commandArgs, platform = process.platform) {
   const [cmd, ...args] = commandArgs;
@@ -114,6 +144,7 @@ async function promptForRollback(checkpointId, { stdin, stdout, promptFn }) {
  *   agent?: string | null,
  *   autoRollback?: boolean,
  *   strict?: boolean,
+ *   aiGuard?: boolean,
  *   nonInteractive?: boolean,
  *   allowOverride?: boolean,
  *   dir?: string | null,
@@ -133,6 +164,7 @@ export async function runWrappedCommand(options) {
     agent = null,
     autoRollback = false,
     strict = false,
+    aiGuard = false,
     nonInteractive = false,
     allowOverride = false,
     dir = null,
@@ -192,6 +224,11 @@ export async function runWrappedCommand(options) {
     files: gitChanges.files,
     policy: loadedPolicy.policy,
   });
+
+  if (aiGuard) {
+    diffFindings.push(...toAiGuardFindings(diffs));
+  }
+
   const evaluation = evaluatePolicy(gitChanges, loadedPolicy.policy, {
     diffFindings,
     strict: Boolean(strict),
@@ -204,6 +241,9 @@ export async function runWrappedCommand(options) {
     policyPath: loadedPolicy.policyPath,
     ...evaluation,
   };
+  if (aiGuard) {
+    report.aiGuard = true;
+  }
 
   const color = Boolean(stdout.isTTY && !env.NO_COLOR);
   stdout.write(`${formatCheckReport(report, { json: false, color })}\n`);
