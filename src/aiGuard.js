@@ -638,5 +638,36 @@ export function analyzeAiGuardDiff(diffEntries) {
     }
   }
 
+  for (const entry of diffEntries) {
+    if (!entry || typeof entry !== "object" || !Array.isArray(entry.addedLines)) continue;
+    const filePath = typeof entry.filePath === "string" ? normalizePosixPath(entry.filePath.trim()) : "";
+    if (!filePath) continue;
+
+    for (let i = 0; i < entry.addedLines.length; i += 1) {
+      const added = entry.addedLines[i];
+      if (!added || typeof added.content !== "string") continue;
+      const { lineNumber, content } = added;
+
+      if (/createHash\s*\(\s*['"](?:md5|sha1)['"]\s*\)/i.test(content)) {
+        emit("AI_GUARD_WEAK_HASH", "medium", filePath, lineNumber, content, "Weak hash algorithm (md5/sha1) in diff", content);
+      }
+      if (/assert\.(?:ok|equal|strictEqual|deepStrictEqual)\s*\(\s*true\b/i.test(content)) {
+        emit("AI_GUARD_TAUTOLOGY_ASSERT", "low", filePath, lineNumber, content, "Tautological/placeholder assertion in diff", content);
+      }
+      if (/Object\.defineProperty\s*\(\s*[^,]+,\s*(?![`'"])[^,]+,/.test(content)) {
+        emit("AI_GUARD_DEFINE_PROPERTY", "medium", filePath, lineNumber, content, "Dynamic property descriptor mutation", content);
+      }
+      if (/Buffer\.from\s*\([^)]*['"]base64['"][^)]*\)/.test(content) && /\.join\s*\(/.test(content)) {
+        emit("AI_GUARD_BASE64_RECONSTRUCT", "medium", filePath, lineNumber, content, "Base64 decode with array join reconstruction", content);
+      }
+      if (/\bcatch\b/.test(content)) {
+        const windowText = entry.addedLines.slice(i, i + 5).map((x) => (x && x.content) || "").join("\n");
+        if (/return\s+(?:Boolean\s*\(|true\b)/.test(windowText)) {
+          emit("AI_GUARD_FAIL_OPEN_CATCH", "high", filePath, lineNumber, content, "Potential fail-open catch block", windowText);
+        }
+      }
+    }
+  }
+
   return findings;
 }
