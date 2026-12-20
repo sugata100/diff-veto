@@ -77,7 +77,12 @@ function sanitizeAuditFindings(findings) {
       severity: finding.severity ?? null,
       category: finding.category ?? null,
       file: finding.file ?? finding.filePath ?? null,
-      line: typeof finding.line === 'number' ? finding.line : null,
+      line:
+        typeof finding.line === 'number'
+          ? finding.line
+          : typeof finding.lineNumber === 'number'
+            ? finding.lineNumber
+            : null,
       pattern: finding.pattern ?? null,
       message: finding.message ?? '',
       snippet: finding.snippet ?? '',
@@ -87,6 +92,9 @@ function sanitizeAuditFindings(findings) {
     }
     if (typeof finding.remediation === 'string' && finding.remediation.length > 0) {
       entry.remediation = finding.remediation;
+    }
+    if (typeof finding.evidence === 'string' && finding.evidence.length > 0) {
+      entry.evidence = finding.evidence;
     }
     return redactDeep(entry);
   });

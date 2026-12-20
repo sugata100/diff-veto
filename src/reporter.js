@@ -38,16 +38,25 @@ function formatSeverityTag(severity, color) {
   if (severity === 'BLOCKED') {
     return paint('[BLOCKED]', ANSI.red, color);
   }
-  if (severity === 'HIGH' || severity === 'block') {
+  if (severity === 'HIGH' || severity === 'block' || severity === 'high') {
     return paint('[HIGH]   ', ANSI.yellow, color);
+  }
+  if (severity === 'LOW' || severity === 'low') {
+    return paint('[LOW]    ', ANSI.dim, color);
   }
   return paint('[MEDIUM] ', ANSI.cyan, color);
 }
 
 function formatFindingLocation(finding) {
   const fileName = finding.file || finding.filePath;
-  if (fileName && typeof finding.line === 'number') {
-    return `${fileName}:${finding.line}`;
+  const lineNo =
+    typeof finding.line === 'number'
+      ? finding.line
+      : typeof finding.lineNumber === 'number'
+        ? finding.lineNumber
+        : null;
+  if (fileName && lineNo !== null) {
+    return `${fileName}:${lineNo}`;
   }
   if (fileName) {
     return fileName;
@@ -66,6 +75,11 @@ function appendFindingsLines(lines, findings, color) {
 
     lines.push(`  ${tag} ${location}${symbolSuffix} ${paint(meta, ANSI.dim, color)}`);
     lines.push(`            ${redactSecrets(finding.message || '')}`);
+    if (finding.evidence) {
+      lines.push(
+        `            ${paint(`Evidence: ${redactSecrets(finding.evidence)}`, ANSI.dim, color)}`,
+      );
+    }
     if (finding.remediation) {
       lines.push(
         `            ${paint(`Remediation: ${redactSecrets(finding.remediation)}`, ANSI.dim, color)}`,
@@ -99,6 +113,9 @@ export function formatCheckReport(report, { json = false, color = false } = {}) 
       ? `Policy:     ${report.policyPath}`
       : 'Policy:     built-in defaults (run "diff-veto init" to customize)',
   );
+  if (report.aiGuard) {
+    lines.push('AI Guard:   enabled');
+  }
   if (report.contract) {
     const statusLabel = report.contract.ok
       ? paint('PASS', ANSI.green, color)
@@ -285,6 +302,68 @@ export function formatInstallHookReport(result) {
     lines.push(`Backed up existing pre-commit hook: ${result.backupPath}`);
   }
   lines.push(`Installed pre-commit hook: ${result.hookPath}`);
+  return lines.join('\n');
+}
+
+/**
+ * Format a `diff-veto hook install` result for stdout.
+ *
+ * @param {{ hooksDir: string, hooks: Array<object> }} result
+ * @param {{ json?: boolean }} [options]
+ * @returns {string}
+ */
+export function formatHookInstallReport(result, { json = false } = {}) {
+  if (json) {
+    return JSON.stringify(result, null, 2);
+  }
+  const lines = [`Git hooks directory: ${result.hooksDir}`];
+  for (const item of result.hooks) {
+    const chainNote = item.chainedWithCustom ? ' (chained with existing custom hook)' : '';
+    lines.push(`  [${item.action}] ${item.hook}: ${item.hookPath}${chainNote}`);
+  }
+  return lines.join('\n');
+}
+
+/**
+ * Format a `diff-veto hook uninstall` result for stdout.
+ *
+ * @param {{ hooksDir: string, hooks: Array<object> }} result
+ * @param {{ json?: boolean }} [options]
+ * @returns {string}
+ */
+export function formatHookUninstallReport(result, { json = false } = {}) {
+  if (json) {
+    return JSON.stringify(result, null, 2);
+  }
+  const lines = [`Git hooks directory: ${result.hooksDir}`];
+  for (const item of result.hooks) {
+    lines.push(`  [${item.action}] ${item.hook}: ${item.hookPath}`);
+  }
+  return lines.join('\n');
+}
+
+/**
+ * Format a `diff-veto hook status` result for stdout.
+ *
+ * @param {{ hooksDir: string, hooks: Array<object> }} result
+ * @param {{ json?: boolean }} [options]
+ * @returns {string}
+ */
+export function formatHookStatusReport(result, { json = false } = {}) {
+  if (json) {
+    return JSON.stringify(result, null, 2);
+  }
+  const lines = [`Git hooks directory: ${result.hooksDir}`];
+  for (const item of result.hooks) {
+    const state = item.installed ? 'installed' : 'not-installed';
+    const flags = [];
+    if (item.strict) flags.push('--strict');
+    if (item.aiGuard) flags.push('--ai-guard');
+    if (item.contract) flags.push(`--contract ${item.contract}`);
+    if (item.hasCustomLogic) flags.push('custom-logic');
+    const suffix = flags.length > 0 ? ` (${flags.join(', ')})` : '';
+    lines.push(`  ${item.hook}: ${state}${suffix} -> ${item.hookPath}`);
+  }
   return lines.join('\n');
 }
 

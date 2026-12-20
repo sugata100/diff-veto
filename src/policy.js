@@ -402,11 +402,37 @@ function normalizeFindingForPolicy(diffFinding) {
     };
   }
 
+  if (
+    diffFinding.severity === 'high' ||
+    diffFinding.severity === 'medium' ||
+    diffFinding.severity === 'low'
+  ) {
+    const mappedSeverity =
+      diffFinding.severity === 'high'
+        ? 'HIGH'
+        : diffFinding.severity === 'medium'
+          ? 'MEDIUM'
+          : 'LOW';
+    return {
+      ...diffFinding,
+      file: diffFinding.file || diffFinding.filePath || null,
+      line:
+        typeof diffFinding.line === 'number'
+          ? diffFinding.line
+          : typeof diffFinding.lineNumber === 'number'
+            ? diffFinding.lineNumber
+            : null,
+      aiGuardSeverity: diffFinding.aiGuardSeverity || diffFinding.severity,
+      severity: mappedSeverity,
+      category: diffFinding.category || 'ai-guard',
+    };
+  }
+
   return diffFinding;
 }
 
 /**
- * Evaluate collected Git changes, diff/AST scanner findings, and optional
+ * Evaluate collected Git changes, diff/AST/AI-guard scanner findings, and optional
  * execution contract evaluation results against a policy.
  *
  * @param {object} gitChanges
@@ -575,6 +601,7 @@ export function evaluatePolicy(
   let blockedCount = 0;
   let highCount = 0;
   let mediumCount = 0;
+  let lowCount = 0;
   for (const finding of findings) {
     if (finding.severity === 'BLOCKED') {
       blockedCount += 1;
@@ -582,6 +609,8 @@ export function evaluatePolicy(
       highCount += 1;
     } else if (finding.severity === 'MEDIUM') {
       mediumCount += 1;
+    } else if (finding.severity === 'LOW') {
+      lowCount += 1;
     }
   }
 
@@ -614,6 +643,7 @@ export function evaluatePolicy(
       blockedCount,
       highCount,
       mediumCount,
+      lowCount,
       totalFindings: findings.length,
     },
     findings,
