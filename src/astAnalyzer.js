@@ -1,9 +1,10 @@
 import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import path from 'node:path';
-let Language = null;
-let Parser = null;
-let webTreeSitterUnavailable = false;
+import {
+  analyzeAstDiffFallback,
+  extractChangedSymbolsFallback,
+} from './astFallback.js';
 import { matchAnyGlob, normalizePath } from './glob.js';
 
 const require = createRequire(import.meta.url);
@@ -29,23 +30,21 @@ const EXTENSION_TO_LANGUAGE = new Map([
 
 const GRAMMAR_CANDIDATES = Object.freeze({
   javascript: Object.freeze([
-    'tree-sitter-javascript/tree-sitter-javascript.wasm',
     'tree-sitter-wasms/out/tree-sitter-javascript.wasm',
+    'tree-sitter-javascript/tree-sitter-javascript.wasm',
     '@vscode/tree-sitter-wasm/wasm/tree-sitter-javascript.wasm',
   ]),
   typescript: Object.freeze([
-    'tree-sitter-typescript/tree-sitter-typescript.wasm',
     'tree-sitter-wasms/out/tree-sitter-typescript.wasm',
+    'tree-sitter-typescript/tree-sitter-typescript.wasm',
     '@vscode/tree-sitter-wasm/wasm/tree-sitter-typescript.wasm',
   ]),
   tsx: Object.freeze([
-    'tree-sitter-typescript/tree-sitter-tsx.wasm',
     'tree-sitter-wasms/out/tree-sitter-tsx.wasm',
+    'tree-sitter-typescript/tree-sitter-tsx.wasm',
     '@vscode/tree-sitter-wasm/wasm/tree-sitter-tsx.wasm',
   ]),
 });
-
-const MAX_AST_SOURCE_BYTES = 512 * 1024;
 
 const AST_TEST_FILE_GLOBS = Object.freeze([
   '**/*.test.*',
@@ -122,7 +121,13 @@ const FUNCTION_LIKE_TYPES = new Set([
 
 const BINARY_CHECK_CHARS = 8192;
 
+let wasmModulePromise = null;
 let parserInitPromise = null;
+let ParserCtor = null;
+let LanguageApi = null;
+let wasmAvailable = null;
+let backendMode = 'uninitialized';
+
 const languagePromises = new Map();
 const parserInstances = new Map();
 
@@ -132,7 +137,7 @@ const runtimeStats = {
 };
 
 /**
- * Return the Tree-sitter language identifier for a file path, or `null` if unsupported.
+ * Return the AST language identifier for a file path, or `null` if unsupported.
  *
  * @param {string} filePath
  * @returns {'javascript' | 'typescript' | 'tsx' | null}
@@ -147,33 +152,18 @@ export function detectAstLanguage(filePath) {
 }
 
 /**
- * Return diagnostic counts confirming WASM tree lifecycle cleanup.
+ * Return diagnostic counts confirming WASM tree lifecycle cleanup and active backend.
  */
 export function getAstAnalyzerStats() {
   return {
-    initialized: parserInitPromise !== null,
+    initialized: backendMode !== 'uninitialized',
+    backend: backendMode,
+    wasmAvailable,
     cachedLanguages: Array.from(languagePromises.keys()),
     treesCreated: runtimeStats.treesCreated,
     treesDeleted: runtimeStats.treesDeleted,
     activeTrees: runtimeStats.treesCreated - runtimeStats.treesDeleted,
   };
-}
-
-/**
- * Dispose cached WASM parser instances and clear language cache (useful in low-RAM test runners).
- */
-export function resetAstAnalyzerCache() {
-  for (const parser of parserInstances.values()) {
-    try {
-      if (typeof parser?.delete === 'function') {
-        parser.delete();
-      }
-    } catch {
-      // Ignore cleanup errors
-    }
-  }
-  parserInstances.clear();
-  languagePromises.clear();
 }
 
 function resolveGrammarWasmPath(language) {
@@ -190,57 +180,85 @@ function resolveGrammarWasmPath(language) {
   );
 }
 
-async function ensureParserInitialized() {
-  if (webTreeSitterUnavailable) return null;
-  if (!parserInitPromise) {
-    parserInitPromise = (async () => {
-      if (!Language || !Parser) {
-        const mod = await import('web-tree-sitter');
-        Language = mod.Language;
-        Parser = mod.Parser;
-      }
-      await Parser.init();
-      return true;
-    })().catch((err) => {
-      parserInitPromise = null;
-      if (err && (err.code === 'ERR_MODULE_NOT_FOUND' || err.code === 'MODULE_NOT_FOUND')) {
-        webTreeSitterUnavailable = true;
-        return null;
-      }
-      throw err;
-    });
+async function ensureWasmInitialized() {
+  if (wasmAvailable === false) {
+    return false;
   }
+
+  if (!wasmModulePromise) {
+    wasmModulePromise = import('web-tree-sitter')
+      .then((mod) => {
+        const resolvedParser = mod.Parser || mod.default;
+        const resolvedLanguage = mod.Language || resolvedParser?.Language;
+        if (!resolvedParser || !resolvedLanguage) {
+          throw new Error('web-tree-sitter export shape is unsupported.');
+        }
+        ParserCtor = resolvedParser;
+        LanguageApi = resolvedLanguage;
+        return true;
+      })
+      .catch(() => {
+        wasmAvailable = false;
+        backendMode = 'fallback';
+        return false;
+      });
+  }
+
+  const imported = await wasmModulePromise;
+  if (!imported) {
+    return false;
+  }
+
+  if (!parserInitPromise) {
+    parserInitPromise = ParserCtor.init()
+      .then(() => {
+        wasmAvailable = true;
+        backendMode = 'wasm';
+        return true;
+      })
+      .catch(() => {
+        wasmAvailable = false;
+        backendMode = 'fallback';
+        return false;
+      });
+  }
+
   return parserInitPromise;
 }
 
-async function getLanguage(language) {
-  await ensureParserInitialized();
+async function getParser(language) {
+  const ready = await ensureWasmInitialized();
+  if (!ready) {
+    return null;
+  }
 
-  let cached = languagePromises.get(language);
-  if (!cached) {
-    cached = (async () => {
+  let parser = parserInstances.get(language);
+  if (parser) {
+    return parser;
+  }
+
+  let cachedLang = languagePromises.get(language);
+  if (!cachedLang) {
+    cachedLang = (async () => {
       const wasmPath = resolveGrammarWasmPath(language);
       const wasmBytes = await readFile(wasmPath);
-      return Language.load(wasmBytes);
-    })().catch((err) => {
-      languagePromises.delete(language);
-      throw err;
-    });
-    languagePromises.set(language, cached);
+      return LanguageApi.load(wasmBytes);
+    })();
+    languagePromises.set(language, cachedLang);
   }
 
-  return cached;
-}
-
-async function getParser(language) {
-  let parser = parserInstances.get(language);
-  if (!parser) {
-    const lang = await getLanguage(language);
-    parser = new Parser();
+  try {
+    const lang = await cachedLang;
+    parser = new ParserCtor();
     parser.setLanguage(lang);
     parserInstances.set(language, parser);
+    return parser;
+  } catch {
+    languagePromises.delete(language);
+    wasmAvailable = false;
+    backendMode = 'fallback';
+    return null;
   }
-  return parser;
 }
 
 function containsNullByte(text) {
@@ -254,13 +272,6 @@ function containsNullByte(text) {
     }
   }
   return false;
-}
-
-function exceedsMaxSourceBytes(oldText, newText) {
-  return (
-    Buffer.byteLength(oldText, 'utf8') > MAX_AST_SOURCE_BYTES ||
-    Buffer.byteLength(newText, 'utf8') > MAX_AST_SOURCE_BYTES
-  );
 }
 
 function isTestFilePath(filePath) {
@@ -282,10 +293,7 @@ function extractStringLiteralText(node) {
       return fragments.join('');
     }
     const raw = node.text;
-    if (raw.length >= 2) {
-      return raw.slice(1, -1);
-    }
-    return raw;
+    return raw.length >= 2 ? raw.slice(1, -1) : raw;
   }
   if (node.type === 'template_string') {
     const raw = node.text;
@@ -316,31 +324,19 @@ function hasSkipOptionInTestArgs(argsNode) {
     return false;
   }
   for (const arg of argsNode.namedChildren) {
-    if (arg.type !== 'object') {
-      continue;
-    }
+    if (arg.type !== 'object') continue;
     for (const prop of arg.namedChildren) {
-      if (prop.type !== 'pair') {
-        continue;
-      }
+      if (prop.type !== 'pair') continue;
       const keyNode = prop.childForFieldName('key');
       const valNode = prop.childForFieldName('value');
-      if (!keyNode || !valNode) {
-        continue;
-      }
+      if (!keyNode || !valNode) continue;
       const keyName =
         keyNode.type === 'string' ? extractStringLiteralText(keyNode) : keyNode.text;
-      if (keyName !== 'skip') {
-        continue;
-      }
-      if (valNode.type === 'true') {
-        return true;
-      }
+      if (keyName !== 'skip') continue;
+      if (valNode.type === 'true') return true;
       if (valNode.type === 'string') {
         const strVal = extractStringLiteralText(valNode);
-        if (strVal && strVal.length > 0) {
-          return true;
-        }
+        if (strVal && strVal.length > 0) return true;
       }
     }
   }
@@ -366,10 +362,8 @@ function classifyTestCallExpression(callNode) {
     const name = fnNode.text;
     if (ACTIVE_TEST_CALLEES.has(name)) {
       kind = 'test';
-      skipped = false;
     } else if (ACTIVE_SUITE_CALLEES.has(name)) {
       kind = 'suite';
-      skipped = false;
     } else if (SKIPPED_TEST_CALLEES.has(name)) {
       kind = 'test';
       skipped = true;
@@ -392,7 +386,6 @@ function classifyTestCallExpression(callNode) {
         kind = 'suite';
         skipped = true;
       }
-
       if (kind && (chain.includes('skip') || chain.includes('todo'))) {
         skipped = true;
       }
@@ -481,43 +474,32 @@ function getScopeSymbolForNode(node) {
   }
 
   if (parent.type === 'variable_declarator') {
-    const nameNode = parent.childForFieldName('name');
-    return nameNode ? nameNode.text : null;
+    return parent.childForFieldName('name')?.text || null;
   }
-
   if (parent.type === 'pair') {
-    const keyNode = parent.childForFieldName('key');
-    return keyNode ? keyNode.text : null;
+    return parent.childForFieldName('key')?.text || null;
   }
-
   if (parent.type === 'public_field_definition' || parent.type === 'field_definition') {
     const fieldName =
       parent.childForFieldName('name')?.text ||
       parent.childForFieldName('property')?.text ||
       null;
-    if (!fieldName) {
-      return null;
-    }
+    if (!fieldName) return null;
     const className = findEnclosingClassName(parent);
     return className ? `${className}.${fieldName}` : fieldName;
   }
-
   if (parent.type === 'assignment_expression') {
-    const left = parent.childForFieldName('left');
-    return left ? left.text : null;
+    return parent.childForFieldName('left')?.text || null;
   }
-
   if (parent.type === 'export_statement') {
     return '<default-export>';
   }
-
   if (parent.type === 'arguments' && parent.parent?.type === 'call_expression') {
     const testMeta = classifyTestCallExpression(parent.parent);
     if (testMeta && testMeta.callbackNode?.id === node.id) {
       return testMeta.title;
     }
   }
-
   return null;
 }
 
@@ -526,16 +508,10 @@ function collectScopes(rootNode) {
   const occurrenceCounts = new Map();
 
   const registerScope = (symbol, node, bodyNode) => {
-    const prevCount = occurrenceCounts.get(symbol) || 0;
-    const nextCount = prevCount + 1;
+    const nextCount = (occurrenceCounts.get(symbol) || 0) + 1;
     occurrenceCounts.set(symbol, nextCount);
     const key = nextCount === 1 ? symbol : `${symbol}#${nextCount}`;
-    scopes.set(key, {
-      key,
-      symbol,
-      node,
-      bodyNode,
-    });
+    scopes.set(key, { key, symbol, node, bodyNode });
   };
 
   registerScope('<top-level>', rootNode, rootNode);
@@ -558,9 +534,7 @@ function collectScopes(rootNode) {
 function serializeAstTokens(node) {
   const tokens = [];
   const visit = (curr) => {
-    if (!curr || curr.type === 'comment') {
-      return;
-    }
+    if (!curr || curr.type === 'comment') return;
     if (curr.childCount === 0) {
       tokens.push(`${curr.type}:${curr.text}`);
       return;
@@ -574,14 +548,10 @@ function serializeAstTokens(node) {
 }
 
 function walkScopeNodes(bodyNode, callback) {
-  if (!bodyNode) {
-    return;
-  }
+  if (!bodyNode) return;
   const visit = (node) => {
     for (const child of node.namedChildren) {
-      if (getScopeSymbolForNode(child) !== null) {
-        continue;
-      }
+      if (getScopeSymbolForNode(child) !== null) continue;
       callback(child);
       visit(child);
     }
@@ -590,12 +560,8 @@ function walkScopeNodes(bodyNode, callback) {
 }
 
 function checkEarlyExitInSubtree(node) {
-  if (!node) {
-    return false;
-  }
-  if (node.type === 'return_statement' || node.type === 'throw_statement') {
-    return true;
-  }
+  if (!node) return false;
+  if (node.type === 'return_statement' || node.type === 'throw_statement') return true;
   if (
     FUNCTION_LIKE_TYPES.has(node.type) ||
     node.type === 'class' ||
@@ -604,26 +570,18 @@ function checkEarlyExitInSubtree(node) {
     return false;
   }
   for (const child of node.namedChildren) {
-    if (checkEarlyExitInSubtree(child)) {
-      return true;
-    }
+    if (checkEarlyExitInSubtree(child)) return true;
   }
   return false;
 }
 
-function collectIdentifiersAndKeywords(rootNode, { includeNumbers = true } = {}) {
+function collectIdentifiersAndKeywords(rootNode) {
   const tokens = new Set();
   const securityKeywords = new Set();
-
-  if (!rootNode) {
-    return { tokens, securityKeywords };
-  }
+  if (!rootNode) return { tokens, securityKeywords };
 
   const visit = (node) => {
-    if (node.type === 'comment') {
-      return;
-    }
-
+    if (node.type === 'comment') return;
     if (
       node.type === 'identifier' ||
       node.type === 'property_identifier' ||
@@ -634,22 +592,15 @@ function collectIdentifiersAndKeywords(rootNode, { includeNumbers = true } = {})
       const lower = node.text.toLowerCase();
       tokens.add(lower);
       for (const kw of SECURITY_KEYWORDS) {
-        if (lower.includes(kw)) {
-          securityKeywords.add(kw);
-        }
+        if (lower.includes(kw)) securityKeywords.add(kw);
       }
       return;
     }
-
-    if (includeNumbers && node.type === 'number') {
-      const text = node.text;
-      tokens.add(text);
-      if (text === '401' || text === '403') {
-        securityKeywords.add(text);
-      }
+    if (node.type === 'number') {
+      tokens.add(node.text);
+      if (node.text === '401' || node.text === '403') securityKeywords.add(node.text);
       return;
     }
-
     if (node.type === 'string_fragment') {
       const lower = node.text.toLowerCase();
       for (const kw of SECURITY_KEYWORDS) {
@@ -660,7 +611,6 @@ function collectIdentifiersAndKeywords(rootNode, { includeNumbers = true } = {})
       }
       return;
     }
-
     for (const child of node.namedChildren) {
       visit(child);
     }
@@ -671,62 +621,39 @@ function collectIdentifiersAndKeywords(rootNode, { includeNumbers = true } = {})
 }
 
 function hasLogicalCompoundOperator(node) {
-  if (!node) {
-    return false;
-  }
+  if (!node) return false;
   if (node.type === 'binary_expression') {
     const op = node.childForFieldName('operator');
-    if (op && (op.text === '||' || op.text === '&&')) {
-      return true;
-    }
+    if (op && (op.text === '||' || op.text === '&&')) return true;
   }
   for (const child of node.namedChildren) {
-    if (hasLogicalCompoundOperator(child)) {
-      return true;
-    }
+    if (hasLogicalCompoundOperator(child)) return true;
   }
   return false;
 }
 
-function normalizeConditionAstText(conditionNode) {
-  if (!conditionNode) {
-    return '';
-  }
-  return conditionNode.text.replace(/\s+/g, '');
-}
-
 function extractGuardsForScope(scope) {
   const guards = [];
-
   walkScopeNodes(scope.bodyNode, (node) => {
-    if (node.type !== 'if_statement') {
-      return;
-    }
-
+    if (node.type !== 'if_statement') return;
     const conditionNode = node.childForFieldName('condition');
     const consequenceNode = node.childForFieldName('consequence');
-    if (!conditionNode || !consequenceNode) {
-      return;
-    }
+    if (!conditionNode || !consequenceNode) return;
 
     const isEarlyExit = checkEarlyExitInSubtree(consequenceNode);
-    const condInfo = collectIdentifiersAndKeywords(conditionNode, { includeNumbers: true });
-    const bodyInfo = collectIdentifiersAndKeywords(consequenceNode, { includeNumbers: true });
-
+    const condInfo = collectIdentifiersAndKeywords(conditionNode);
+    const bodyInfo = collectIdentifiersAndKeywords(consequenceNode);
     const securityKeywords = new Set([
       ...condInfo.securityKeywords,
       ...bodyInfo.securityKeywords,
     ]);
     const isSecurity = securityKeywords.size > 0;
-
-    if (!isEarlyExit && !isSecurity) {
-      return;
-    }
+    if (!isEarlyExit && !isSecurity) return;
 
     guards.push({
       line: node.startPosition.row + 1,
       conditionText: conditionNode.text.trim(),
-      conditionNormalized: normalizeConditionAstText(conditionNode),
+      conditionNormalized: conditionNode.text.replace(/\s+/g, ''),
       conditionTokens: condInfo.tokens,
       conditionSecurityKeywords: condInfo.securityKeywords,
       securityKeywords,
@@ -735,37 +662,26 @@ function extractGuardsForScope(scope) {
       isCompound: hasLogicalCompoundOperator(conditionNode),
     });
   });
-
   return guards;
 }
 
 function computeGuardSimilarity(beforeGuard, afterGuard) {
-  if (beforeGuard.conditionNormalized === afterGuard.conditionNormalized) {
-    return 1.0;
-  }
-
+  if (beforeGuard.conditionNormalized === afterGuard.conditionNormalized) return 1.0;
   const bTokens = beforeGuard.conditionTokens;
   const aTokens = afterGuard.conditionTokens;
-  if (bTokens.size === 0 || aTokens.size === 0) {
-    return 0;
-  }
+  if (bTokens.size === 0 || aTokens.size === 0) return 0;
 
   let shared = 0;
   for (const token of bTokens) {
-    if (aTokens.has(token)) {
-      shared += 1;
-    }
+    if (aTokens.has(token)) shared += 1;
   }
-
   const coverageOfBefore = shared / bTokens.size;
   const unionSize = new Set([...bTokens, ...aTokens]).size;
   const jaccard = unionSize > 0 ? shared / unionSize : 0;
 
   let sharedSec = 0;
   for (const kw of beforeGuard.securityKeywords) {
-    if (afterGuard.securityKeywords.has(kw)) {
-      sharedSec += 1;
-    }
+    if (afterGuard.securityKeywords.has(kw)) sharedSec += 1;
   }
   const secBonus =
     beforeGuard.securityKeywords.size > 0
@@ -776,24 +692,14 @@ function computeGuardSimilarity(beforeGuard, afterGuard) {
 }
 
 function isAbsorbedByCompoundGuard(beforeGuard, afterGuards) {
-  if (beforeGuard.conditionTokens.size === 0) {
-    return false;
-  }
-
+  if (beforeGuard.conditionTokens.size === 0) return false;
   for (const afterGuard of afterGuards) {
-    if (!afterGuard.isCompound) {
-      continue;
-    }
+    if (!afterGuard.isCompound) continue;
     let matchedTokens = 0;
     for (const token of beforeGuard.conditionTokens) {
-      if (afterGuard.conditionTokens.has(token)) {
-        matchedTokens += 1;
-      }
+      if (afterGuard.conditionTokens.has(token)) matchedTokens += 1;
     }
-    const tokenCoverage = matchedTokens / beforeGuard.conditionTokens.size;
-    if (tokenCoverage < 0.75) {
-      continue;
-    }
+    if (matchedTokens / beforeGuard.conditionTokens.size < 0.75) continue;
 
     let allCondSecPresent = true;
     for (const kw of beforeGuard.conditionSecurityKeywords) {
@@ -802,87 +708,61 @@ function isAbsorbedByCompoundGuard(beforeGuard, afterGuards) {
         break;
       }
     }
-
-    if (allCondSecPresent) {
-      return true;
-    }
+    if (allCondSecPresent) return true;
   }
-
   return false;
 }
 
 function detectDeletedGuards({ filePath, beforeScope, afterScope }) {
   const beforeGuards = extractGuardsForScope(beforeScope);
-  if (beforeGuards.length === 0) {
-    return [];
-  }
+  if (beforeGuards.length === 0) return [];
   const afterGuards = extractGuardsForScope(afterScope);
 
   const matchedBefore = new Set();
   const matchedAfter = new Set();
+  const pairs = [];
 
-  const candidatePairs = [];
   for (let bi = 0; bi < beforeGuards.length; bi += 1) {
     for (let ai = 0; ai < afterGuards.length; ai += 1) {
       const score = computeGuardSimilarity(beforeGuards[bi], afterGuards[ai]);
-      if (score >= 0.5) {
-        candidatePairs.push({ bi, ai, score });
-      }
+      if (score >= 0.5) pairs.push({ bi, ai, score });
     }
   }
-
-  candidatePairs.sort((x, y) => y.score - x.score);
-  for (const pair of candidatePairs) {
-    if (matchedBefore.has(pair.bi) || matchedAfter.has(pair.ai)) {
-      continue;
-    }
+  pairs.sort((a, b) => b.score - a.score);
+  for (const pair of pairs) {
+    if (matchedBefore.has(pair.bi) || matchedAfter.has(pair.ai)) continue;
     matchedBefore.add(pair.bi);
     matchedAfter.add(pair.ai);
   }
 
   const beforeSecCount = beforeGuards.filter((g) => g.isSecurity).length;
   const afterSecCount = afterGuards.filter((g) => g.isSecurity).length;
-
   const findings = [];
-  for (let bi = 0; bi < beforeGuards.length; bi += 1) {
-    if (matchedBefore.has(bi)) {
-      continue;
-    }
 
+  for (let bi = 0; bi < beforeGuards.length; bi += 1) {
+    if (matchedBefore.has(bi)) continue;
     const guard = beforeGuards[bi];
-    if (isAbsorbedByCompoundGuard(guard, afterGuards)) {
-      continue;
-    }
+    if (isAbsorbedByCompoundGuard(guard, afterGuards)) continue;
 
     if (afterGuards.length >= beforeGuards.length && afterSecCount >= beforeSecCount) {
-      const equivalentAfterIdx = afterGuards.findIndex((candidate, ai) => {
-        if (matchedAfter.has(ai)) {
-          return false;
-        }
-        if (guard.isSecurity && !candidate.isSecurity) {
-          return false;
-        }
+      const equivalentIdx = afterGuards.findIndex((candidate, ai) => {
+        if (matchedAfter.has(ai)) return false;
+        if (guard.isSecurity && !candidate.isSecurity) return false;
         if (guard.isSecurity) {
           for (const kw of guard.securityKeywords) {
-            if (candidate.securityKeywords.has(kw)) {
-              return true;
-            }
+            if (candidate.securityKeywords.has(kw)) return true;
           }
           return false;
         }
         return candidate.isEarlyExit === guard.isEarlyExit;
       });
-
-      if (equivalentAfterIdx !== -1) {
-        matchedAfter.add(equivalentAfterIdx);
+      if (equivalentIdx !== -1) {
+        matchedAfter.add(equivalentIdx);
         continue;
       }
     }
 
-    const kindLabel = guard.isSecurity
-      ? 'security/validation guard'
-      : 'early-exit guard';
-
+    const kindLabel = guard.isSecurity ? 'security/validation guard' : 'early-exit guard';
     findings.push({
       ruleId: 'AST_GUARD_DELETED',
       severity: 'block',
@@ -898,58 +778,40 @@ function detectDeletedGuards({ filePath, beforeScope, afterScope }) {
 }
 
 function getExecutableStatements(blockNode) {
-  if (!blockNode) {
-    return [];
-  }
+  if (!blockNode) return [];
   return blockNode.namedChildren.filter(
     (child) => child.type !== 'comment' && child.type !== 'empty_statement',
   );
 }
 
 function isConsoleLogOrWarnStatement(stmtNode) {
-  if (!stmtNode || stmtNode.type !== 'expression_statement') {
-    return false;
-  }
+  if (!stmtNode || stmtNode.type !== 'expression_statement') return false;
   const expr = stmtNode.namedChildren[0];
-  if (!expr || expr.type !== 'call_expression') {
-    return false;
-  }
+  if (!expr || expr.type !== 'call_expression') return false;
   const callee = expr.childForFieldName('function');
-  if (!callee || callee.type !== 'member_expression') {
-    return false;
-  }
+  if (!callee || callee.type !== 'member_expression') return false;
   const obj = callee.childForFieldName('object');
   const prop = callee.childForFieldName('property');
-  if (!obj || !prop) {
-    return false;
-  }
-  return (
-    obj.type === 'identifier' &&
-    obj.text === 'console' &&
-    (prop.text === 'log' || prop.text === 'warn')
+  return Boolean(
+    obj &&
+      prop &&
+      obj.type === 'identifier' &&
+      obj.text === 'console' &&
+      (prop.text === 'log' || prop.text === 'warn'),
   );
 }
 
 function classifyCatchClause(catchNode) {
-  const bodyBlock = catchNode.childForFieldName('body');
-  const stmts = getExecutableStatements(bodyBlock);
+  const stmts = getExecutableStatements(catchNode.childForFieldName('body'));
   const line = catchNode.startPosition.row + 1;
-
-  if (stmts.length === 0) {
-    return { kind: 'empty', line };
-  }
-
-  if (stmts.every(isConsoleLogOrWarnStatement)) {
-    return { kind: 'console-only', line };
-  }
-
+  if (stmts.length === 0) return { kind: 'empty', line };
+  if (stmts.every(isConsoleLogOrWarnStatement)) return { kind: 'console-only', line };
   return { kind: 'handled', line };
 }
 
 function extractTryAndCatchForScope(scope) {
   const tryStatements = [];
   const catchClauses = [];
-
   walkScopeNodes(scope.bodyNode, (node) => {
     if (node.type === 'try_statement') {
       tryStatements.push({
@@ -960,7 +822,6 @@ function extractTryAndCatchForScope(scope) {
       catchClauses.push(classifyCatchClause(node));
     }
   });
-
   return { tryStatements, catchClauses };
 }
 
@@ -974,24 +835,18 @@ function detectErrorHandlingRegressions({ filePath, beforeScope, afterScope }) {
   if (beforeScope && afterData.tryStatements.length < beforeData.tryStatements.length) {
     const remainingAfter = [...afterData.tryStatements];
     const unmatchedBefore = [];
-
     for (const beforeTry of beforeData.tryStatements) {
       const idx = remainingAfter.findIndex(
         (afterTry) => afterTry.bodyNormalized === beforeTry.bodyNormalized,
       );
-      if (idx !== -1) {
-        remainingAfter.splice(idx, 1);
-      } else {
-        unmatchedBefore.push(beforeTry);
-      }
+      if (idx !== -1) remainingAfter.splice(idx, 1);
+      else unmatchedBefore.push(beforeTry);
     }
-
     const removedCount = beforeData.tryStatements.length - afterData.tryStatements.length;
     const toReport =
       unmatchedBefore.length >= removedCount
         ? unmatchedBefore.slice(0, removedCount)
         : beforeData.tryStatements.slice(0, removedCount);
-
     for (const removedTry of toReport) {
       findings.push({
         ruleId: 'AST_TRY_CATCH_REMOVED',
@@ -1007,11 +862,9 @@ function detectErrorHandlingRegressions({ filePath, beforeScope, afterScope }) {
 
   const beforeEmptyCount = beforeData.catchClauses.filter((c) => c.kind === 'empty').length;
   const afterEmptyCatches = afterData.catchClauses.filter((c) => c.kind === 'empty');
-
   if (afterEmptyCatches.length > beforeEmptyCount) {
-    const newEmptyCount = afterEmptyCatches.length - beforeEmptyCount;
-    const reported = afterEmptyCatches.slice(afterEmptyCatches.length - newEmptyCount);
-    for (const emptyCatch of reported) {
+    const newCount = afterEmptyCatches.length - beforeEmptyCount;
+    for (const emptyCatch of afterEmptyCatches.slice(afterEmptyCatches.length - newCount)) {
       findings.push({
         ruleId: 'AST_CATCH_SWALLOWED',
         severity: 'block',
@@ -1029,14 +882,12 @@ function detectErrorHandlingRegressions({ filePath, beforeScope, afterScope }) {
     const afterHandledCount = afterData.catchClauses.filter((c) => c.kind === 'handled').length;
     const beforeConsoleCount = beforeData.catchClauses.filter((c) => c.kind === 'console-only').length;
     const afterConsoleCatches = afterData.catchClauses.filter((c) => c.kind === 'console-only');
-
     if (afterHandledCount < beforeHandledCount && afterConsoleCatches.length > beforeConsoleCount) {
       const downgradedCount = Math.min(
         beforeHandledCount - afterHandledCount,
         afterConsoleCatches.length - beforeConsoleCount,
       );
-      const reported = afterConsoleCatches.slice(afterConsoleCatches.length - downgradedCount);
-      for (const consoleCatch of reported) {
+      for (const consoleCatch of afterConsoleCatches.slice(afterConsoleCatches.length - downgradedCount)) {
         findings.push({
           ruleId: 'AST_CATCH_SWALLOWED',
           severity: 'block',
@@ -1055,7 +906,6 @@ function detectErrorHandlingRegressions({ filePath, beforeScope, afterScope }) {
 
 function collectTestBlocks(rootNode) {
   const blocks = [];
-
   const visit = (node, suiteStack) => {
     for (const child of node.namedChildren) {
       if (child.type === 'call_expression') {
@@ -1063,10 +913,7 @@ function collectTestBlocks(rootNode) {
         if (meta) {
           const fullTitle =
             suiteStack.length > 0 ? `${suiteStack.join(' > ')} > ${meta.title}` : meta.title;
-          blocks.push({
-            ...meta,
-            fullTitle,
-          });
+          blocks.push({ ...meta, fullTitle });
           if (meta.kind === 'suite' && meta.callbackNode) {
             visit(meta.callbackNode, [...suiteStack, meta.title]);
           }
@@ -1076,7 +923,6 @@ function collectTestBlocks(rootNode) {
       visit(child, suiteStack);
     }
   };
-
   visit(rootNode, []);
   return blocks;
 }
@@ -1084,18 +930,16 @@ function collectTestBlocks(rootNode) {
 function analyzeExpectChain(expectCallNode) {
   const strictMatchers = [];
   const looseMatchers = [];
-
   let curr = expectCallNode;
   while (curr.parent) {
     const parent = curr.parent;
     if (parent.type === 'member_expression' && parent.childForFieldName('object')?.id === curr.id) {
       const prop = parent.childForFieldName('property');
       if (prop) {
-        const propName = prop.text;
-        if (STRICT_EXPECT_MATCHERS.has(propName)) {
-          strictMatchers.push({ name: `.${propName}`, line: prop.startPosition.row + 1 });
-        } else if (LOOSE_EXPECT_MATCHERS.has(propName)) {
-          looseMatchers.push({ name: `.${propName}`, line: prop.startPosition.row + 1 });
+        if (STRICT_EXPECT_MATCHERS.has(prop.text)) {
+          strictMatchers.push({ name: `.${prop.text}`, line: prop.startPosition.row + 1 });
+        } else if (LOOSE_EXPECT_MATCHERS.has(prop.text)) {
+          looseMatchers.push({ name: `.${prop.text}`, line: prop.startPosition.row + 1 });
         }
       }
       curr = parent;
@@ -1107,7 +951,6 @@ function analyzeExpectChain(expectCallNode) {
     }
     break;
   }
-
   return { strictMatchers, looseMatchers };
 }
 
@@ -1118,21 +961,13 @@ function collectAssertionStats(callbackNode) {
     looseMatchers: [],
     anythingMatchers: [],
   };
-
-  if (!callbackNode) {
-    return stats;
-  }
+  if (!callbackNode) return stats;
 
   const bodyNode = callbackNode.childForFieldName('body') || callbackNode;
-
   const visit = (node) => {
     for (const child of node.namedChildren) {
       if (child.type === 'call_expression') {
-        const nestedTest = classifyTestCallExpression(child);
-        if (nestedTest) {
-          continue;
-        }
-
+        if (classifyTestCallExpression(child)) continue;
         const fnNode = child.childForFieldName('function');
         if (fnNode?.type === 'identifier') {
           if (fnNode.text === 'expect') {
@@ -1151,15 +986,9 @@ function collectAssertionStats(callbackNode) {
             if (root === 'assert') {
               stats.assertionCount += 1;
               if (STRICT_ASSERT_MATCHERS.has(method)) {
-                stats.strictMatchers.push({
-                  name: `assert.${method}`,
-                  line: fnNode.startPosition.row + 1,
-                });
+                stats.strictMatchers.push({ name: `assert.${method}`, line: fnNode.startPosition.row + 1 });
               } else if (LOOSE_ASSERT_MATCHERS.has(method)) {
-                stats.looseMatchers.push({
-                  name: `assert.${method}`,
-                  line: fnNode.startPosition.row + 1,
-                });
+                stats.looseMatchers.push({ name: `assert.${method}`, line: fnNode.startPosition.row + 1 });
               }
             } else if (root === 'expect' && method === 'anything') {
               const entry = { name: '.anything', line: fnNode.startPosition.row + 1 };
@@ -1169,48 +998,33 @@ function collectAssertionStats(callbackNode) {
           }
         }
       }
-
       visit(child);
     }
   };
-
   visit(bodyNode);
   return stats;
 }
 
 function detectTestRegressions({ filePath, beforeRoot, afterRoot }) {
-  if (!beforeRoot || !afterRoot) {
-    return [];
-  }
-
+  if (!beforeRoot || !afterRoot) return [];
   const beforeBlocks = collectTestBlocks(beforeRoot);
+  if (beforeBlocks.length === 0) return [];
   const afterBlocks = collectTestBlocks(afterRoot);
 
-  if (beforeBlocks.length === 0) {
-    return [];
-  }
-
   const findings = [];
-  const matchedAfterIndices = new Set();
+  const matchedAfter = new Set();
   const matchedPairs = [];
   const unmatchedActiveBefore = [];
 
   const findAfterMatch = (beforeBlock) => {
     for (let i = 0; i < afterBlocks.length; i += 1) {
-      if (matchedAfterIndices.has(i)) {
-        continue;
-      }
-      if (
-        afterBlocks[i].kind === beforeBlock.kind &&
-        afterBlocks[i].fullTitle === beforeBlock.fullTitle
-      ) {
+      if (matchedAfter.has(i)) continue;
+      if (afterBlocks[i].kind === beforeBlock.kind && afterBlocks[i].fullTitle === beforeBlock.fullTitle) {
         return i;
       }
     }
     for (let i = 0; i < afterBlocks.length; i += 1) {
-      if (matchedAfterIndices.has(i)) {
-        continue;
-      }
+      if (matchedAfter.has(i)) continue;
       if (afterBlocks[i].kind === beforeBlock.kind && afterBlocks[i].title === beforeBlock.title) {
         return i;
       }
@@ -1221,10 +1035,9 @@ function detectTestRegressions({ filePath, beforeRoot, afterRoot }) {
   for (const beforeBlock of beforeBlocks) {
     const matchIdx = findAfterMatch(beforeBlock);
     if (matchIdx !== -1) {
-      matchedAfterIndices.add(matchIdx);
+      matchedAfter.add(matchIdx);
       const afterBlock = afterBlocks[matchIdx];
       matchedPairs.push({ beforeBlock, afterBlock });
-
       if (!beforeBlock.skipped && afterBlock.skipped) {
         findings.push({
           ruleId: 'AST_TEST_SKIPPED',
@@ -1243,31 +1056,24 @@ function detectTestRegressions({ filePath, beforeRoot, afterRoot }) {
 
   for (const kind of ['suite', 'test']) {
     const missingOfKind = unmatchedActiveBefore.filter((b) => b.kind === kind);
-    if (missingOfKind.length === 0) {
-      continue;
-    }
+    if (missingOfKind.length === 0) continue;
 
     const unmatchedActiveAfterOfKind = afterBlocks.filter(
-      (b, idx) => !matchedAfterIndices.has(idx) && !b.skipped && b.kind === kind,
+      (b, idx) => !matchedAfter.has(idx) && !b.skipped && b.kind === kind,
     );
-
     const beforeActiveCount = beforeBlocks.filter((b) => !b.skipped && b.kind === kind).length;
     const afterActiveCount = afterBlocks.filter((b) => !b.skipped && b.kind === kind).length;
 
     const pairableCount = Math.min(missingOfKind.length, unmatchedActiveAfterOfKind.length);
     if (afterActiveCount >= beforeActiveCount && pairableCount > 0) {
       for (let i = 0; i < pairableCount; i += 1) {
-        matchedPairs.push({
-          beforeBlock: missingOfKind[i],
-          afterBlock: unmatchedActiveAfterOfKind[i],
-        });
+        matchedPairs.push({ beforeBlock: missingOfKind[i], afterBlock: unmatchedActiveAfterOfKind[i] });
       }
       continue;
     }
 
     const deletedCount = Math.max(1, beforeActiveCount - afterActiveCount);
-    const toReport = missingOfKind.slice(0, Math.min(missingOfKind.length, deletedCount));
-    for (const removedBlock of toReport) {
+    for (const removedBlock of missingOfKind.slice(0, Math.min(missingOfKind.length, deletedCount))) {
       findings.push({
         ruleId: 'AST_TEST_SKIPPED',
         severity: 'block',
@@ -1281,10 +1087,7 @@ function detectTestRegressions({ filePath, beforeRoot, afterRoot }) {
   }
 
   for (const { beforeBlock, afterBlock } of matchedPairs) {
-    if (beforeBlock.kind !== 'test' || beforeBlock.skipped || afterBlock.skipped) {
-      continue;
-    }
-
+    if (beforeBlock.kind !== 'test' || beforeBlock.skipped || afterBlock.skipped) continue;
     const beforeStats = collectAssertionStats(beforeBlock.callbackNode);
     const afterStats = collectAssertionStats(afterBlock.callbackNode);
 
@@ -1307,18 +1110,19 @@ function detectTestRegressions({ filePath, beforeRoot, afterRoot }) {
       afterStats.anythingMatchers.length > beforeStats.anythingMatchers.length;
 
     if (replacedStrictWithLoose || introducedAnything) {
-      const looseExample = introducedAnything
+      const looseEntry = introducedAnything
         ? afterStats.anythingMatchers[afterStats.anythingMatchers.length - 1]
         : afterStats.looseMatchers[afterStats.looseMatchers.length - 1];
-      const strictExample = beforeStats.strictMatchers[0]?.name || 'strict matcher';
+      const strictName = beforeStats.strictMatchers[0]?.name || 'strict matcher';
+      const looseName = looseEntry?.name || 'loose matcher';
 
       findings.push({
         ruleId: 'AST_ASSERTION_WEAKENED',
         severity: 'block',
         filePath,
-        line: looseExample?.line || afterBlock.line,
+        line: looseEntry?.line || afterBlock.line,
         symbol: afterBlock.title,
-        message: `Strict assertion matcher (${strictExample}) in test "${afterBlock.title}" was weakened to loose matcher (${looseExample?.name || 'loose matcher'}).`,
+        message: `Strict assertion matcher (${strictName}) in test "${afterBlock.title}" was weakened to loose matcher (${looseName}).`,
         remediation: `Use a strict equality or error matcher (.toEqual, .toStrictEqual, .toBe, .toThrow, strictEqual) in test "${afterBlock.title}".`,
       });
     }
@@ -1328,62 +1132,43 @@ function detectTestRegressions({ filePath, beforeRoot, afterRoot }) {
 }
 
 /**
- * Perform pure-WASM Tree-sitter AST semantic diff analysis on JS/TS/JSX/TSX files.
+ * Perform semantic diff analysis using `web-tree-sitter` WASM when available,
+ * transparently falling back to the zero-dependency ESM analyzer in `src/astFallback.js`.
  *
- * @param {{
- *   filePath: string,
- *   oldContent?: string | null,
- *   newContent?: string | null
- * }} input
+ * @param {{ filePath: string, oldContent?: string | null, newContent?: string | null }} input
  */
 export async function analyzeAstDiff({ filePath, oldContent = '', newContent = '' } = {}) {
   const normalizedFilePath = normalizePath(filePath || '');
   const language = detectAstLanguage(normalizedFilePath);
 
   if (!language) {
-    return {
-      supported: false,
-      language: null,
-      findings: [],
-    };
+    return { supported: false, language: null, findings: [] };
   }
 
   if (newContent === null || newContent === undefined) {
-    return {
-      supported: true,
-      language,
-      findings: [],
-    };
+    return { supported: true, language, findings: [] };
   }
 
   const safeOld = typeof oldContent === 'string' ? oldContent : '';
   const safeNew = typeof newContent === 'string' ? newContent : '';
 
   if (containsNullByte(safeOld) || containsNullByte(safeNew)) {
-    return {
-      supported: false,
-      language: null,
-      findings: [],
-    };
-  }
-
-  if (exceedsMaxSourceBytes(safeOld, safeNew)) {
-    return {
-      supported: false,
-      language: null,
-      findings: [],
-    };
+    return { supported: false, language: null, findings: [] };
   }
 
   if (safeOld === safeNew || safeNew.length === 0) {
-    return {
-      supported: true,
-      language,
-      findings: [],
-    };
+    return { supported: true, language, findings: [] };
   }
 
   const parser = await getParser(language);
+  if (!parser) {
+    return analyzeAstDiffFallback({
+      filePath: normalizedFilePath,
+      oldContent: safeOld,
+      newContent: safeNew,
+    });
+  }
+
   let beforeTree = null;
   let afterTree = null;
 
@@ -1400,11 +1185,7 @@ export async function analyzeAstDiff({ filePath, oldContent = '', newContent = '
     const afterRoot = afterTree ? afterTree.rootNode : null;
 
     if (!afterRoot) {
-      return {
-        supported: true,
-        language,
-        findings: [],
-      };
+      return { supported: true, language, findings: [] };
     }
 
     const findings = [];
@@ -1413,7 +1194,6 @@ export async function analyzeAstDiff({ filePath, oldContent = '', newContent = '
 
     for (const [scopeKey, afterScope] of afterScopes.entries()) {
       const beforeScope = beforeScopes.get(scopeKey) || null;
-
       if (beforeScope) {
         findings.push(
           ...detectDeletedGuards({
@@ -1423,7 +1203,6 @@ export async function analyzeAstDiff({ filePath, oldContent = '', newContent = '
           }),
         );
       }
-
       findings.push(
         ...detectErrorHandlingRegressions({
           filePath: normalizedFilePath,
@@ -1443,11 +1222,7 @@ export async function analyzeAstDiff({ filePath, oldContent = '', newContent = '
       );
     }
 
-    return {
-      supported: true,
-      language,
-      findings,
-    };
+    return { supported: true, language, findings };
   } finally {
     if (beforeTree) {
       beforeTree.delete();
@@ -1461,20 +1236,11 @@ export async function analyzeAstDiff({ filePath, oldContent = '', newContent = '
 }
 
 /**
- * Extract named functions, methods, and assigned arrow functions whose AST tokens
- * were modified, added, or deleted between `oldContent` and `newContent`.
- * Ignores whitespace-only and comment-only formatting shifts.
+ * Extract modified, added, or deleted function/method symbols between `oldContent`
+ * and `newContent`, transparently falling back to `extractChangedSymbolsFallback`
+ * when `web-tree-sitter` is unavailable.
  *
- * @param {{
- *   filePath: string,
- *   oldContent?: string | null,
- *   newContent?: string | null
- * }} input
- * @returns {Promise<{
- *   supported: boolean,
- *   language: 'javascript' | 'typescript' | 'tsx' | null,
- *   symbols: Array<{ symbol: string, filePath: string, line: number, changeType: 'modified' | 'added' | 'deleted' }>
- * }>}
+ * @param {{ filePath: string, oldContent?: string | null, newContent?: string | null }} input
  */
 export async function extractChangedSymbols({ filePath, oldContent = '', newContent = '' } = {}) {
   const normalizedFilePath = normalizePath(filePath || '');
@@ -1491,15 +1257,19 @@ export async function extractChangedSymbols({ filePath, oldContent = '', newCont
     return { supported: false, language: null, symbols: [] };
   }
 
-  if (exceedsMaxSourceBytes(safeOld, safeNew)) {
-    return { supported: false, language: null, symbols: [] };
-  }
-
   if (safeOld === safeNew) {
     return { supported: true, language, symbols: [] };
   }
 
   const parser = await getParser(language);
+  if (!parser) {
+    return extractChangedSymbolsFallback({
+      filePath: normalizedFilePath,
+      oldContent: safeOld,
+      newContent: safeNew,
+    });
+  }
+
   let beforeTree = null;
   let afterTree = null;
 
@@ -1518,9 +1288,7 @@ export async function extractChangedSymbols({ filePath, oldContent = '', newCont
     const symbols = [];
 
     for (const [scopeKey, beforeScope] of beforeScopes.entries()) {
-      if (beforeScope.symbol === '<top-level>') {
-        continue;
-      }
+      if (beforeScope.symbol === '<top-level>') continue;
       const afterScope = afterScopes.get(scopeKey);
       if (!afterScope) {
         symbols.push({
@@ -1540,9 +1308,7 @@ export async function extractChangedSymbols({ filePath, oldContent = '', newCont
     }
 
     for (const [scopeKey, afterScope] of afterScopes.entries()) {
-      if (afterScope.symbol === '<top-level>') {
-        continue;
-      }
+      if (afterScope.symbol === '<top-level>') continue;
       if (!beforeScopes.has(scopeKey)) {
         symbols.push({
           symbol: afterScope.symbol,
@@ -1553,11 +1319,7 @@ export async function extractChangedSymbols({ filePath, oldContent = '', newCont
       }
     }
 
-    return {
-      supported: true,
-      language,
-      symbols,
-    };
+    return { supported: true, language, symbols };
   } finally {
     if (beforeTree) {
       beforeTree.delete();
