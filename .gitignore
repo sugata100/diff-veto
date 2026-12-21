@@ -3,3 +3,4 @@ coverage/
 .diff-veto/
 *.tgz
 .DS_Store
+artifacts/
