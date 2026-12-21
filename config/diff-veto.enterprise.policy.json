@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "strictPolicy": true,
+  "maxFileBytes": 524288,
+  "requireBaselineExpiry": true,
+  "maxBaselineTtlDays": 30,
+  "protectedRules": [
+    "AST_TEST_SKIPPED",
+    "AST_GUARD_DELETED",
+    "AI_SECRET_EXPOSURE",
+    "AI_DATA_EXFILTRATION"
+  ],
+  "requireApproval": [
+    "**/package.json",
+    "**/pnpm-lock.yaml",
+    "**/package-lock.json",
+    "**/.github/workflows/**"
+  ]
+}

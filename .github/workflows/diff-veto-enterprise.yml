@@ -1,0 +1,27 @@
+name: diff-veto-enterprise-gate
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [feat/enterprise-ast-gate]
+
+jobs:
+  zero-dep-parity:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Syntax check AST modules
+        run: node --check src/astFallback.js src/astAnalyzer.js test/astAnalyzer.test.js scripts/verify-ast-parity.mjs
+      - name: Run zero-dependency AST parity probe
+        run: NODE_PATH= CI=true node scripts/verify-ast-parity.mjs
+      - name: Run full test suite without node_modules
+        run: |
+          TMP_REPO="$(mktemp -d)"
+          cp -R . "$TMP_REPO/repo"
+          rm -rf "$TMP_REPO/repo/node_modules"
+          (cd "$TMP_REPO/repo" && NODE_PATH= CI=true npm test)
+          rm -rf "$TMP_REPO"
