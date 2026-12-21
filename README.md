@@ -159,3 +159,10 @@ npx @sugata100/diff-veto rollback chk_20260319_120000_a1b2
 ## License
 
 MIT © [Sugata Patra](https://github.com/sugata100)
+
+## Limitations & Scope
+
+- **Deterministic heuristics, not AI:** The fast pre-check runs local regex and string-normalization checks on git diffs; it does not call an LLM or guarantee zero vulnerabilities.
+- **Corpus-bound metrics:** Benchmark numbers (such as Youden 100.00 on the 20-file suite) reflect a frozen test set, not all real-world repositories.
+- **Noise and bypasses:** Novel obfuscation can evade checks, and strict mode can veto benign diffs; treat findings as a signal to review alongside deeper checks.
+- **Line and cache approximations:** Hit lines are approximated from masked diff hunks, and optional SQLite WAL caching or L7 probes are best-effort helpers rather than formal proof.
