@@ -32,7 +32,7 @@ export function runPrecheckOnRepo({ dir, aiGuard = false, strict = false, toolVe
     return {
       report,
       findings,
-      sarif: toSarif(report, toolVersion)
+      sarif: toSarif({ ...report, findings: findings.map((f) => ({ ...f, file: f.filePath })) }, toolVersion)
     };
   } catch (err) {
     return {

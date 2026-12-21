@@ -2,19 +2,31 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
+function unquotePorcelainPath(rawPath) {
+  const trimmed = rawPath.trim();
+  if (trimmed.startsWith('"') && trimmed.endsWith('"')) {
+    try {
+      return JSON.parse(trimmed);
+    } catch {
+      return trimmed.slice(1, -1);
+    }
+  }
+  return trimmed;
+}
+
 export function readDiffHunks(dir) {
   const repoDir = resolve(dir || process.cwd());
   let diffText = '';
 
   for (const args of [
     ['diff', '--cached', '--unified=0', '--no-color'],
-    ['diff', '--unified=0', '--no-color']
+    ['diff', '--unified=0', '--no-color'],
   ]) {
     try {
       diffText = execFileSync('git', args, {
         cwd: repoDir,
         encoding: 'utf8',
-        stdio: ['ignore', 'pipe', 'pipe']
+        stdio: ['ignore', 'pipe', 'pipe'],
       });
       if (diffText.trim()) break;
     } catch {
@@ -46,7 +58,7 @@ export function readDiffHunks(dir) {
     if (line.startsWith('+') && !line.startsWith('+++')) {
       files.get(currentFile).addedLines.push({
         line: newLine,
-        text: line.slice(1)
+        text: line.slice(1),
       });
       newLine++;
     } else if (!line.startsWith('-') && !line.startsWith('\\')) {
@@ -54,31 +66,31 @@ export function readDiffHunks(dir) {
     }
   }
 
-  if (files.size === 0) {
-    try {
-      const status = execFileSync('git', ['status', '--porcelain'], {
-        cwd: repoDir,
-        encoding: 'utf8',
-        stdio: ['ignore', 'pipe', 'pipe']
+  try {
+    const status = execFileSync('git', ['status', '--porcelain', '-uall'], {
+      cwd: repoDir,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    for (const raw of status.split('\n')) {
+      if (!raw || raw.length < 4) continue;
+      const code = raw.slice(0, 2);
+      if (code !== '??') continue;
+      const relPath = unquotePorcelainPath(raw.slice(3));
+      if (!relPath || files.has(relPath)) continue;
+      const absPath = resolve(repoDir, relPath);
+      if (!existsSync(absPath)) continue;
+      const content = readFileSync(absPath, 'utf8');
+      files.set(relPath, {
+        file: relPath,
+        addedLines: content.split('\n').map((text, idx) => ({
+          line: idx + 1,
+          text,
+        })),
       });
-      for (const raw of status.split('\n')) {
-        const entry = raw.trim();
-        if (!entry) continue;
-        const relPath = entry.slice(3).trim();
-        const absPath = resolve(repoDir, relPath);
-        if (!existsSync(absPath)) continue;
-        const content = readFileSync(absPath, 'utf8');
-        files.set(relPath, {
-          file: relPath,
-          addedLines: content.split('\n').map((text, idx) => ({
-            line: idx + 1,
-            text
-          }))
-        });
-      }
-    } catch {
-      // Ignore outside git repos
     }
+  } catch {
+    // Outside a git repo or git unavailable
   }
 
   return [...files.values()];

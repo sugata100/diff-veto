@@ -68,7 +68,7 @@ async function runFixtureCase({
       precheck: true,
     });
 
-    const sarifRaw = toSarif(report);
+    const sarifRaw = toSarif({ ...report, findings: (report.findings ?? []).map((f) => ({ ...f, file: f.file ?? f.filePath })) });
     const sarif = typeof sarifRaw === 'string' ? JSON.parse(sarifRaw) : sarifRaw;
     assert.equal(sarif.version, '2.1.0');
 

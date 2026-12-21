@@ -19,10 +19,6 @@
   "scripts": {
     "test": "node --test"
   },
-  "dependencies": {
-    "tree-sitter-wasms": "^0.1.13",
-    "web-tree-sitter": "^0.25.3"
-  },
   "engines": {
     "node": ">=18.0.0"
   },
