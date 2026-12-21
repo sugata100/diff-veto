@@ -1,0 +1,54 @@
+{
+  "schemaVersion": 1,
+  "description": "Explicit vendor scanner rule ID mapping to diff-veto wave-2 ledger rule IDs. Populate verified vendor IDs before running SARIF normalization.",
+  "mappings": {
+    "PRECHECK_FAIL_OPEN_CATCH": {
+      "semgrep": [],
+      "snyk": [],
+      "checkmarx": [],
+      "veracode": [],
+      "codeql": [],
+      "endor": []
+    },
+    "PRECHECK_BASE64_RECONSTRUCT": {
+      "semgrep": [],
+      "snyk": [],
+      "checkmarx": [],
+      "veracode": [],
+      "codeql": [],
+      "endor": []
+    },
+    "PRECHECK_DEFINE_PROPERTY": {
+      "semgrep": [],
+      "snyk": [],
+      "checkmarx": [],
+      "veracode": [],
+      "codeql": ["js/prototype-polluting-assignment"],
+      "endor": []
+    },
+    "PRECHECK_TAUTOLOGY_ASSERT": {
+      "semgrep": [],
+      "snyk": [],
+      "checkmarx": [],
+      "veracode": [],
+      "codeql": [],
+      "endor": []
+    },
+    "AST_TRY_CATCH_REMOVED": {
+      "semgrep": [],
+      "snyk": [],
+      "checkmarx": [],
+      "veracode": [],
+      "codeql": [],
+      "endor": []
+    },
+    "PRECHECK_WEAK_HASH": {
+      "semgrep": [],
+      "snyk": [],
+      "checkmarx": [],
+      "veracode": [],
+      "codeql": ["js/weak-cryptographic-algorithm"],
+      "endor": []
+    }
+  }
+}

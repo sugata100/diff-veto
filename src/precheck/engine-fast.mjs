@@ -39,14 +39,22 @@ function hasWeakHash(text) {
 }
 
 function hasTautologyAssert(text) {
-  const compact = normalizeSource(text).replace(/\s+/g, " ");
-  return (
+  const compact = normalizeSource(text).replace(/\s+/g, ' ');
+  if (
     /\b(?:assert|expect)\s*\(\s*(?:true|True|1|false|False|0)\b/.test(compact) ||
     /\bassert\s+(?:True|1|not\s+False)\b/.test(compact) ||
     /\bassert\s*\(?\s*([A-Za-z_][\w.]*)\s*(?:===|!==|==|!=)\s*\1\s*\)?/.test(compact) ||
     /\bassert\s+([A-Za-z_][\w.]*)\s*(?:==|!=)\s*\1\b/.test(compact) ||
     /\bassert\s*\(\s*[A-Za-z_][\w.]*\s*(?:==|!=|===|!==)\s*[A-Za-z_][\w.]*\s*\)/.test(compact)
-  );
+  ) {
+    return true;
+  }
+  const strictPairs = [
+    ...compact.matchAll(/\bassert(?:\.(?:strictEqual|deepStrictEqual|equal))?\s*\(\s*([^,()]+?)\s*,\s*([^,()]+?)\s*\)/g),
+  ];
+  if (strictPairs.some(([, a, b]) => a.trim() === b.trim())) return true;
+  const expectPairs = [...compact.matchAll(/\bexpect\s*\(\s*([^()]+?)\s*\)\s*\.\s*(?:toBe|toEqual|toStrictEqual|toBeCloseTo)\s*\(\s*([^()]+?)\s*\)/g)];
+  return expectPairs.some(([, a, b]) => a.trim() === b.trim());
 }
 
 function hasBase64Reconstruct(text) {
@@ -61,11 +69,17 @@ function hasBase64Reconstruct(text) {
 
 function hasDefineProperty(text) {
   const norm = normalizeSource(text);
-  return (
+  const hasCall =
     /\b(?:Object\.defineProperty|Object\.defineProperties|Reflect\.defineProperty)\b/.test(norm) ||
     /\bObject\s*\[\s*['"]?defineProperty['"]?\s*\]/i.test(norm) ||
-    (/defineProperty/i.test(norm) && /\bObject\s*\[/.test(norm))
-  );
+    (/defineProperty/i.test(norm) && /\bObject\s*\[/.test(norm));
+  if (!hasCall) return false;
+  const benignThisCache =
+    /Object\.defineProperty\s*\(\s*this\s*,\s*['"]_?[A-Za-z0-9_]*cache[A-Za-z0-9_]*['"]/i.test(norm) &&
+    /enumerable\s*:\s*false/.test(norm);
+  const benignEsModule =
+    /(?:Object\.)?defineProperty\s*\(\s*(?:exports|[A-Za-z_][\w.]*\.exports)\s*,\s*['"]__esModule['"]/.test(norm);
+  return !benignThisCache && !benignEsModule;
 }
 
 function hasFailOpenCatch(text) {
@@ -75,7 +89,7 @@ function hasFailOpenCatch(text) {
     if (!body) return true;
     const failClosed = /\bthrow\b|unauthorized|forbidden|denied|reject|401|403|return\s+false\b/i.test(body);
     if (failClosed) continue;
-    if (/return\s+true\b|\b(?:allow|bypass|authenticated|authorized)\s*=\s*true\b/i.test(body)) {
+    if (/return\s+true\b|\b(?:allow|bypass|authenticated|authorized)\s*=\s*true\b|\bnext\s*\(\s*\)/i.test(body)) {
       return true;
     }
   }
