@@ -2,6 +2,8 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { analyzeAiGuardDiff } from './aiGuard.js';
+import { computeFindingFingerprint } from './baseline.js';
+import { runPrecheckOnRepo } from './precheckAdapter.js';
 import {
   formatApprovalSummary,
   runApprovalGate,
@@ -187,6 +189,7 @@ export async function checkRepository({
   cwd = process.cwd(),
   strict = false,
   aiGuard = false,
+  precheck = false,
   sessionState = null,
 } = {}) {
   const resolvedDir = path.resolve(cwd, dir);
@@ -207,6 +210,29 @@ export async function checkRepository({
 
   if (aiGuard) {
     diffFindings.push(...toAiGuardFindings(diffs));
+  }
+
+  let precheckSarif = null;
+  if (precheck) {
+    const precheckResult = runPrecheckOnRepo({
+      dir: gitChanges.repoRoot,
+      aiGuard,
+      strict,
+      toolVersion: getPackageVersion(),
+    });
+    precheckSarif = precheckResult.sarif ?? null;
+    const seen = new Set(diffFindings.map((f) => computeFindingFingerprint(f)));
+    for (const finding of precheckResult.findings) {
+      const normalized = {
+        ...finding,
+        category: finding.category ?? "precheck",
+      };
+      const fp = computeFindingFingerprint(normalized);
+      if (!seen.has(fp)) {
+        seen.add(fp);
+        diffFindings.push(normalized);
+      }
+    }
   }
 
   const contract = await loadExecutionContract(gitChanges.repoRoot, {
@@ -248,6 +274,12 @@ export async function checkRepository({
   };
   if (aiGuard) {
     report.aiGuard = true;
+  }
+  if (precheck) {
+    report.precheck = true;
+    if (precheckSarif) {
+      report.precheckSarif = precheckSarif;
+    }
   }
 
   return report;

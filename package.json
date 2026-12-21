@@ -1,6 +1,6 @@
 {
   "name": "@sugata100/diff-veto",
-  "version": "1.1.1",
+  "version": "1.3.0",
   "description": "Git diff risk firewall and policy gate for AI agents and developers, with a pure-WASM Tree-sitter semantic analyzer",
   "type": "module",
   "main": "./src/index.js",
