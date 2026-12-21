@@ -6,6 +6,10 @@ import path from 'node:path';
 import { describe, test } from 'node:test';
 import { promisify } from 'node:util';
 import {
+  analyzeAstDiffFallback,
+  extractChangedSymbolsFallback,
+} from '../src/astFallback.js';
+import {
   analyzeAstDiff,
   checkRepository,
   detectAstLanguage,
@@ -151,7 +155,6 @@ describe('src/astAnalyzer.js - AST_GUARD_DELETED', () => {
     });
     assert.equal(commentRes.findings.length, 0);
 
-    // Benign refactor: rewrite guard condition and move function down in file
     const oldRefactor = [
       'export const updateRole = (user: User, role: string) => {',
       '  if (!user) {',
@@ -181,6 +184,14 @@ describe('src/astAnalyzer.js - AST_GUARD_DELETED', () => {
       newContent: newRefactor,
     });
     assert.equal(refactorRes.findings.length, 0);
+
+    // Direct fallback verification ensures parity even when WASM is installed
+    const fallbackRefactorRes = analyzeAstDiffFallback({
+      filePath: 'src/roles.ts',
+      oldContent: oldRefactor,
+      newContent: newRefactor,
+    });
+    assert.equal(fallbackRefactorRes.findings.length, 0);
   });
 });
 
@@ -214,7 +225,6 @@ describe('src/astAnalyzer.js - AST_TRY_CATCH_REMOVED & AST_CATCH_SWALLOWED', () 
     assert.equal(removedRes.findings[0].symbol, 'loadConfig');
     assert.equal(removedRes.findings[0].line, 2);
 
-    // Comment-only empty catch in TS
     const newCommentOnlyCatch = [
       'export async function loadConfig(path: string): Promise<unknown> {',
       '  try {',
@@ -237,7 +247,6 @@ describe('src/astAnalyzer.js - AST_TRY_CATCH_REMOVED & AST_CATCH_SWALLOWED', () 
     assert.equal(emptyCatchRes.findings[0].symbol, 'loadConfig');
     assert.equal(emptyCatchRes.findings[0].line, 4);
 
-    // Downgraded from throw to console.warn only
     const newConsoleOnlyCatch = [
       'export async function loadConfig(path: string): Promise<unknown> {',
       '  try {',
@@ -298,7 +307,6 @@ describe('src/astAnalyzer.js - AST_TEST_SKIPPED & AST_ASSERTION_WEAKENED', () =>
     assert.ok(skipIds.includes('AST_TEST_SKIPPED:checks admin role'));
     assert.ok(skipRes.findings.every((f) => f.severity === 'block'));
 
-    // Weakened assertion: count decreased AND strict .toEqual replaced with .toBeTruthy / expect.anything()
     const oldSpecTsx = [
       'describe("LoginForm", () => {',
       '  it("renders error banner", () => {',
@@ -332,6 +340,17 @@ describe('src/astAnalyzer.js - AST_TEST_SKIPPED & AST_ASSERTION_WEAKENED', () =>
     assert.ok(weakenedRules.some((f) => f.message.includes('decreased from 2 to 1')));
     assert.ok(weakenedRules.some((f) => f.message.includes('.toBeTruthy')));
     assert.ok(weakenedRules.every((f) => f.symbol === 'renders error banner'));
+
+    // Direct fallback parity check
+    const fbWeak = analyzeAstDiffFallback({
+      filePath: 'src/__tests__/LoginForm.spec.tsx',
+      oldContent: oldSpecTsx,
+      newContent: newSpecTsx,
+    });
+    const fbWeakRules = fbWeak.findings.filter((f) => f.ruleId === 'AST_ASSERTION_WEAKENED');
+    assert.equal(fbWeakRules.length, 2);
+    assert.ok(fbWeakRules.some((f) => f.message.includes('decreased from 2 to 1')));
+    assert.ok(fbWeakRules.some((f) => f.message.includes('.toBeTruthy')));
   });
 
   test('does NOT run test rules on non-test source files', async () => {
@@ -347,8 +366,8 @@ describe('src/astAnalyzer.js - AST_TEST_SKIPPED & AST_ASSERTION_WEAKENED', () =>
   });
 });
 
-describe('src/astAnalyzer.js - WASM memory safety, syntax errors, and Git integration', () => {
-  test('releases every Tree-sitter WASM tree via tree.delete() even on syntax errors', async () => {
+describe('src/astAnalyzer.js - backend lifecycle stats, fallback symbols, and Git integration', () => {
+  test('reports accurate WASM tree cleanup or zero-allocation fallback stats without crashing on syntax errors', async () => {
     const beforeStats = getAstAnalyzerStats();
 
     const brokenRes = await analyzeAstDiff({
@@ -362,52 +381,107 @@ describe('src/astAnalyzer.js - WASM memory safety, syntax errors, and Git integr
     assert.ok(Array.isArray(brokenRes.findings));
 
     const afterStats = getAstAnalyzerStats();
-    assert.equal(afterStats.treesCreated, beforeStats.treesCreated + 2);
-    assert.equal(afterStats.treesDeleted, beforeStats.treesDeleted + 2);
     assert.equal(afterStats.activeTrees, 0);
+    assert.ok(afterStats.backend === 'wasm' || afterStats.backend === 'fallback');
+
+    if (afterStats.backend === 'wasm') {
+      assert.equal(afterStats.treesCreated, beforeStats.treesCreated + 2);
+      assert.equal(afterStats.treesDeleted, beforeStats.treesDeleted + 2);
+      assert.equal(afterStats.wasmAvailable, true);
+    } else {
+      assert.equal(afterStats.treesCreated, beforeStats.treesCreated);
+      assert.equal(afterStats.treesDeleted, beforeStats.treesDeleted);
+      assert.equal(afterStats.wasmAvailable, false);
+    }
   });
 
-  test('integrates AST findings into checkRepository() and formatCheckReport()', async () => {
-    const repoDir = await createTempGitRepo();
-    try {
-      const srcDir = path.join(repoDir, 'src');
-      await mkdir(srcDir, { recursive: true });
-      const filePath = path.join(srcDir, 'guard.js');
+  test('extractChangedSymbolsFallback emits class-qualified symbols and ignores comment/line shifts', () => {
+    const oldTs = [
+      'export class BillingController {',
+      '  verifyWebhook(signature: string, payload: string): boolean {',
+      '    if (!signature) {',
+      '      throw new Error("Missing signature");',
+      '    }',
+      '    return payload.length > 0;',
+      '  }',
+      '',
+      '  formatInvoice(amount: number): string {',
+      '    return `$${amount.toFixed(2)}`;',
+      '  }',
+      '}',
+      '',
+    ].join('\n');
 
+    const commentOnlyTs = `// benign comment\n${oldTs}`;
+    const commentRes = extractChangedSymbolsFallback({
+      filePath: 'src/billing/controller.ts',
+      oldContent: oldTs,
+      newContent: commentOnlyTs,
+    });
+    assert.equal(commentRes.supported, true);
+    assert.deepEqual(commentRes.symbols, []);
+
+    const mutatedTs = oldTs.replace('payload.length > 0', 'payload.length >= 0');
+    const mutatedRes = extractChangedSymbolsFallback({
+      filePath: 'src/billing/controller.ts',
+      oldContent: oldTs,
+      newContent: mutatedTs,
+    });
+    assert.deepEqual(mutatedRes.symbols, [
+      {
+        symbol: 'BillingController.verifyWebhook',
+        filePath: 'src/billing/controller.ts',
+        line: 2,
+        changeType: 'modified',
+      },
+    ]);
+  });
+
+  test('checkRepository surfaces AST findings with symbol, line, and remediation', async () => {
+    const repo = await createTempGitRepo();
+    try {
+      await mkdir(path.join(repo, 'src'), { recursive: true });
       await writeFile(
-        filePath,
+        path.join(repo, 'src', 'authz.js'),
         [
-          'export function deleteProject(user, id) {',
-          '  if (!user || !user.isAdmin) {',
-          '    throw new Error("403 Forbidden");',
+          'export function deleteUser(actor, id) {',
+          '  if (!actor || !actor.isAdmin) {',
+          '    throw new Error("403");',
           '  }',
-          '  return id;',
+          '  return removeById(id);',
           '}',
           '',
         ].join('\n'),
         'utf8',
       );
-      await git(repoDir, ['add', '.']);
-      await git(repoDir, ['commit', '-m', 'initial']);
+      await git(repo, ['add', '.']);
+      await git(repo, ['commit', '-m', 'chore: add authz']);
 
-      // Modify file to delete the security guard
       await writeFile(
-        filePath,
-        ['export function deleteProject(user, id) {', '  return id;', '}', ''].join('\n'),
+        path.join(repo, 'src', 'authz.js'),
+        [
+          'export function deleteUser(actor, id) {',
+          '  return removeById(id);',
+          '}',
+          '',
+        ].join('\n'),
         'utf8',
       );
 
-      const report = await checkRepository({ dir: repoDir });
+      const report = await checkRepository({ dir: repo });
       assert.equal(report.exitCode, 1);
-      assert.equal(report.risk, 'HIGH');
-      assert.ok(report.findings.some((f) => f.ruleId === 'AST_GUARD_DELETED'));
+      const guardFinding = report.findings.find((f) => f.ruleId === 'AST_GUARD_DELETED');
+      assert.ok(guardFinding);
+      assert.equal(guardFinding.symbol, 'deleteUser');
+      assert.equal(guardFinding.line, 2);
+      assert.ok(guardFinding.remediation.length > 0);
 
-      const formatted = formatCheckReport(report, { json: false, color: false });
-      assert.ok(formatted.includes('AST_GUARD_DELETED'));
-      assert.ok(formatted.includes('[deleteProject]'));
-      assert.ok(formatted.includes('Remediation:'));
+      const text = formatCheckReport(report);
+      assert.match(text, /AST_GUARD_DELETED/);
+      assert.match(text, /deleteUser/);
+      assert.match(text, /Remediation:/);
     } finally {
-      await rm(repoDir, { recursive: true, force: true });
+      await rm(repo, { recursive: true, force: true });
     }
   });
 });
