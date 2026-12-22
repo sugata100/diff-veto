@@ -95,6 +95,12 @@ const INLINE_KV_RE = /"([^"]+)"\s*:\s*"([^"]*)"/;
  * @param {string} text
  * @returns {string}
  */
+const EXTRA_REDACTION_PATTERNS = [
+  /\bBearer\s+[A-Za-z0-9._\-~+/=-]{12,}/gi,
+  /\b(?:gh[pousr]_|npm_|xox[baprs]-|sk-(?:proj-|live-|test-)?)[A-Za-z0-9_-]{12,}/g,
+  /\b(?:MCP_[A-Z0-9_]*(?:KEY|TOKEN|SECRET)|[A-Z0-9_]*(?:API_KEY|ACCESS_TOKEN|SECRET_KEY|AUTH_TOKEN))\s*[:=]\s*['"]?[^\s'",;)}`]{8,}/g,
+];
+
 export function redactSecrets(text) {
   if (typeof text !== 'string') {
     return '';
@@ -105,9 +111,12 @@ export function redactSecrets(text) {
     rule.pattern.lastIndex = 0;
     output = output.replace(rule.pattern, '[REDACTED]');
   }
+  for (const pattern of EXTRA_REDACTION_PATTERNS) {
+    pattern.lastIndex = 0;
+    output = output.replace(pattern, '[REDACTED]');
+  }
   return output;
 }
-
 function createRedactedSnippet(text, maxLength = 160) {
   const redacted = redactSecrets(text).trim();
   if (redacted.length <= maxLength) {
