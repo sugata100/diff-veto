@@ -1,4 +1,7 @@
 import { readFileSync } from 'node:fs';
+import { analyzeReachability, detectReachabilityLanguage, getReachabilityStats } from './reachability.js';
+import { formatSandboxScanReport } from './reporter.js';
+import { buildSanitizedGitEnv, runSandboxScan, SandboxError, validateScanTarget } from './sandboxScanner.js';
 import { scanSupplyChainDiffs } from './supplyChain.js';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -386,6 +389,14 @@ function generateDefaultTaskId() {
  *   promptFn?: (question: string) => Promise<string> | string
  * }} [io]
  */
+export async function scanRepositorySandbox(target, options = {}) {
+  return runSandboxScan({
+    ...options,
+    target,
+    version: getPackageVersion(),
+  });
+}
+
 export async function runCli(argv = process.argv.slice(2), io = {}) {
   const stdin = io.stdin || process.stdin;
   const stdout = io.stdout || process.stdout;
@@ -431,6 +442,22 @@ export async function runCli(argv = process.argv.slice(2), io = {}) {
       const result = await initPolicy(targetDir, { force: Boolean(parsed.options.force) });
       stdout.write(`${formatInitReport(result)}\n`);
       return 0;
+    }
+
+    if (parsed.command === 'scan') {
+      const report = await scanRepositorySandbox(parsed.target, {
+        policyPath: parsed.options.policy,
+        cwd,
+        strict: Boolean(parsed.options.strict),
+        aiGuard: Boolean(parsed.options.aiGuard),
+        keepSandbox: Boolean(parsed.options.keepSandbox),
+        depth: parsed.options.depth,
+        maxFiles: parsed.options.maxFiles,
+      });
+      const isJson = Boolean(parsed.options.json);
+      const color = Boolean(stdout.isTTY && !env.NO_COLOR && !isJson);
+      stdout.write(`${formatSandboxScanReport(report, { json: isJson, color })}\n`);
+      return report.exitCode;
     }
 
     if (parsed.command === 'check') {
@@ -747,4 +774,11 @@ export {
   upsertManagedHookContent,
   validateExecutionContract,
   validatePolicy,
+  analyzeReachability,
+  buildSanitizedGitEnv,
+  detectReachabilityLanguage,
+  getReachabilityStats,
+  runSandboxScan,
+  SandboxError,
+  validateScanTarget
 };
