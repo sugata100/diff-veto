@@ -1280,7 +1280,7 @@
       "owner": "src/riskScanner.js",
       "priority": "P1",
       "primitive": "infra-and-secret-guard",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 143,
@@ -1289,7 +1289,7 @@
       "owner": "src/riskScanner.js",
       "priority": "P1",
       "primitive": "infra-and-secret-guard",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 144,
@@ -1298,7 +1298,7 @@
       "owner": "src/riskScanner.js",
       "priority": "P1",
       "primitive": "infra-and-secret-guard",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 145,
@@ -1307,7 +1307,7 @@
       "owner": "src/riskScanner.js",
       "priority": "P1",
       "primitive": "infra-and-secret-guard",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 146,
@@ -1316,7 +1316,7 @@
       "owner": "src/riskScanner.js",
       "priority": "P1",
       "primitive": "infra-and-secret-guard",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 147,
@@ -1325,7 +1325,7 @@
       "owner": "src/riskScanner.js",
       "priority": "P1",
       "primitive": "infra-and-secret-guard",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 148,
@@ -1334,7 +1334,7 @@
       "owner": "src/riskScanner.js",
       "priority": "P1",
       "primitive": "infra-and-secret-guard",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 149,
@@ -1343,7 +1343,7 @@
       "owner": "src/riskScanner.js",
       "priority": "P1",
       "primitive": "infra-and-secret-guard",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 150,
@@ -1352,7 +1352,7 @@
       "owner": "src/riskScanner.js",
       "priority": "P1",
       "primitive": "infra-and-secret-guard",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 151,
@@ -1361,7 +1361,7 @@
       "owner": "src/riskScanner.js",
       "priority": "P1",
       "primitive": "infra-and-secret-guard",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 152,
@@ -1370,7 +1370,7 @@
       "owner": "src/riskScanner.js",
       "priority": "P1",
       "primitive": "infra-and-secret-guard",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 153,
@@ -1379,7 +1379,7 @@
       "owner": "src/riskScanner.js",
       "priority": "P1",
       "primitive": "infra-and-secret-guard",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 154,
@@ -1388,7 +1388,7 @@
       "owner": "src/riskScanner.js",
       "priority": "P1",
       "primitive": "infra-and-secret-guard",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 155,
@@ -1397,7 +1397,7 @@
       "owner": "src/riskScanner.js",
       "priority": "P1",
       "primitive": "infra-and-secret-guard",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 156,
@@ -1406,7 +1406,7 @@
       "owner": "src/riskScanner.js",
       "priority": "P1",
       "primitive": "infra-and-secret-guard",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 157,
@@ -1415,7 +1415,7 @@
       "owner": "src/riskScanner.js",
       "priority": "P1",
       "primitive": "infra-and-secret-guard",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 158,
@@ -1424,7 +1424,7 @@
       "owner": "src/riskScanner.js",
       "priority": "P1",
       "primitive": "infra-and-secret-guard",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 159,
@@ -1433,7 +1433,7 @@
       "owner": "src/riskScanner.js",
       "priority": "P1",
       "primitive": "infra-and-secret-guard",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 160,
@@ -1442,7 +1442,7 @@
       "owner": "src/riskScanner.js",
       "priority": "P1",
       "primitive": "infra-and-secret-guard",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 161,
@@ -1451,7 +1451,7 @@
       "owner": "src/riskScanner.js",
       "priority": "P1",
       "primitive": "infra-and-secret-guard",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 162,
@@ -1460,7 +1460,7 @@
       "owner": "src/riskScanner.js",
       "priority": "P1",
       "primitive": "infra-and-secret-guard",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 163,
@@ -1469,7 +1469,7 @@
       "owner": "src/riskScanner.js",
       "priority": "P1",
       "primitive": "infra-and-secret-guard",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 164,
@@ -1478,7 +1478,7 @@
       "owner": "src/riskScanner.js",
       "priority": "P1",
       "primitive": "infra-and-secret-guard",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 165,
@@ -1487,7 +1487,7 @@
       "owner": "src/riskScanner.js",
       "priority": "P1",
       "primitive": "infra-and-secret-guard",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 166,
@@ -1496,7 +1496,7 @@
       "owner": "src/riskScanner.js",
       "priority": "P1",
       "primitive": "infra-and-secret-guard",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 167,
@@ -1505,7 +1505,7 @@
       "owner": "src/riskScanner.js",
       "priority": "P1",
       "primitive": "mcp-and-shell-guard",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 168,
@@ -1514,7 +1514,7 @@
       "owner": "src/riskScanner.js",
       "priority": "P1",
       "primitive": "mcp-and-shell-guard",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 169,
@@ -1523,7 +1523,7 @@
       "owner": "src/riskScanner.js",
       "priority": "P1",
       "primitive": "mcp-and-shell-guard",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 170,
@@ -1532,7 +1532,7 @@
       "owner": "src/riskScanner.js",
       "priority": "P1",
       "primitive": "mcp-and-shell-guard",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 171,
@@ -1541,7 +1541,7 @@
       "owner": "src/riskScanner.js",
       "priority": "P1",
       "primitive": "mcp-and-shell-guard",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 172,
@@ -1550,7 +1550,7 @@
       "owner": "src/riskScanner.js",
       "priority": "P1",
       "primitive": "mcp-and-shell-guard",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 173,
@@ -1559,7 +1559,7 @@
       "owner": "src/riskScanner.js",
       "priority": "P1",
       "primitive": "mcp-and-shell-guard",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 174,
@@ -1568,7 +1568,7 @@
       "owner": "src/riskScanner.js",
       "priority": "P1",
       "primitive": "mcp-and-shell-guard",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 175,
@@ -1577,7 +1577,7 @@
       "owner": "src/riskScanner.js",
       "priority": "P1",
       "primitive": "mcp-and-shell-guard",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 176,
@@ -1586,7 +1586,7 @@
       "owner": "src/riskScanner.js",
       "priority": "P1",
       "primitive": "mcp-and-shell-guard",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 177,
@@ -1595,7 +1595,7 @@
       "owner": "src/riskScanner.js",
       "priority": "P1",
       "primitive": "mcp-and-shell-guard",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 178,
@@ -1604,7 +1604,7 @@
       "owner": "src/riskScanner.js",
       "priority": "P1",
       "primitive": "mcp-and-shell-guard",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 179,
@@ -1613,7 +1613,7 @@
       "owner": "src/riskScanner.js",
       "priority": "P1",
       "primitive": "mcp-and-shell-guard",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 180,
@@ -1622,7 +1622,7 @@
       "owner": "src/riskScanner.js",
       "priority": "P1",
       "primitive": "mcp-and-shell-guard",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 181,
@@ -1631,7 +1631,7 @@
       "owner": "src/riskScanner.js",
       "priority": "P1",
       "primitive": "mcp-and-shell-guard",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 182,
@@ -1640,7 +1640,7 @@
       "owner": "src/riskScanner.js",
       "priority": "P1",
       "primitive": "mcp-and-shell-guard",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 183,
@@ -1649,7 +1649,7 @@
       "owner": "src/riskScanner.js",
       "priority": "P1",
       "primitive": "mcp-and-shell-guard",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 184,
@@ -1658,7 +1658,7 @@
       "owner": "src/riskScanner.js",
       "priority": "P1",
       "primitive": "mcp-and-shell-guard",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 185,
@@ -1667,7 +1667,7 @@
       "owner": "src/riskScanner.js",
       "priority": "P1",
       "primitive": "mcp-and-shell-guard",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 186,
@@ -1676,7 +1676,7 @@
       "owner": "src/riskScanner.js",
       "priority": "P1",
       "primitive": "mcp-and-shell-guard",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 187,
@@ -1685,7 +1685,7 @@
       "owner": "src/riskScanner.js",
       "priority": "P1",
       "primitive": "mcp-and-shell-guard",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 188,
@@ -1694,7 +1694,7 @@
       "owner": "src/riskScanner.js",
       "priority": "P1",
       "primitive": "mcp-and-shell-guard",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 189,
@@ -1703,7 +1703,7 @@
       "owner": "src/riskScanner.js",
       "priority": "P1",
       "primitive": "mcp-and-shell-guard",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 190,
@@ -1712,7 +1712,7 @@
       "owner": "src/riskScanner.js",
       "priority": "P1",
       "primitive": "mcp-and-shell-guard",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 191,
@@ -1721,7 +1721,7 @@
       "owner": "src/riskScanner.js",
       "priority": "P1",
       "primitive": "mcp-and-shell-guard",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 192,
