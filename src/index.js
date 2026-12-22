@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { scanSupplyChainDiffs } from './supplyChain.js';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { analyzeAiGuardDiff } from './aiGuard.js';
@@ -206,12 +207,16 @@ export async function checkRepository({
     cwd,
   });
   const diffs = await collectGitDiffs(gitChanges.repoRoot, { gitChanges });
-  const diffFindings = await scanRepositoryDiffs({
+  const supplyChainFindings = scanSupplyChainDiffs({ diffs, files: gitChanges.files });
+  const diffFindings = [
+    ...supplyChainFindings,
+    ...(await scanRepositoryDiffs({
     repoRoot: gitChanges.repoRoot,
     diffs,
     files: gitChanges.files,
     policy: loaded.policy,
-  });
+  })),
+  ];
 
   if (aiGuard) {
     diffFindings.push(...toAiGuardFindings(diffs));
