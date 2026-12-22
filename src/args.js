@@ -9,6 +9,7 @@ export class CliArgsError extends Error {
 const VALID_COMMANDS = new Set([
   'init',
   'check',
+  'scan',
   'run',
   'hook',
   'install-hook',
@@ -226,7 +227,7 @@ export function parseCliArgs(argv = []) {
     }
 
     if (!token.startsWith('-')) {
-      if (command === 'rollback' || command === 'explain') {
+      if (command === 'rollback' || command === 'explain' || command === 'scan') {
         if (positionals.length >= 1) {
           throw new CliArgsError(`Unexpected argument: ${token}`);
         }
@@ -269,7 +270,7 @@ export function parseCliArgs(argv = []) {
       }
     };
 
-    if (flag === '--dir') {
+    if (flag === '--dir' && command !== 'scan') {
       options.dir = readValue();
     } else if (
       (command === 'init' || (command === 'contract' && subcommand === 'init')) &&
@@ -278,11 +279,7 @@ export function parseCliArgs(argv = []) {
       assertNoValue();
       options.force = true;
     } else if (
-      (command === 'check' ||
-        (command === 'hook' && adapter === 'claude-code') ||
-        command === 'run' ||
-        (command === 'contract' && subcommand === 'verify')) &&
-      flag === '--policy'
+      (command === 'check' || command === 'scan' || (command === 'hook' && adapter === 'claude-code') || command === 'run' || (command === 'contract' && subcommand === 'verify')) && flag === '--policy'
     ) {
       options.policy = readValue();
     } else if (
@@ -297,27 +294,17 @@ export function parseCliArgs(argv = []) {
       } else if (command === 'check' && flag === '--commit') {
         options.commit = readValue();
     } else if (
-      (command === 'check' ||
-        command === 'explain' ||
-        command === 'contract' ||
-        (command === 'hook' && adapter !== 'claude-code')) &&
-      flag === '--json'
+      (command === 'check' || command === 'scan' || command === 'explain' || command === 'contract' || (command === 'hook' && adapter !== 'claude-code')) && flag === '--json'
     ) {
       assertNoValue();
       options.json = true;
     } else if (
-      (command === 'check' ||
-        command === 'run' ||
-        (command === 'hook' && adapter === 'install')) &&
-      flag === '--strict'
+      (command === 'check' || command === 'scan' || command === 'run' || (command === 'hook' && adapter === 'install')) && flag === '--strict'
     ) {
       assertNoValue();
       options.strict = true;
     } else if (
-      (command === 'check' ||
-        command === 'run' ||
-        (command === 'hook' && adapter === 'install')) &&
-      flag === '--ai-guard'
+      (command === 'check' || command === 'scan' || command === 'run' || (command === 'hook' && adapter === 'install')) && flag === '--ai-guard'
     ) {
       assertNoValue();
       options.aiGuard = true;
@@ -417,6 +404,16 @@ export function parseCliArgs(argv = []) {
       version: false,
       options,
     };
+  }
+
+  if (command === 'scan') {
+    if (positionals.length === 0) {
+      throw new CliArgsError('Missing scan target. Usage: diff-veto scan <local-path|git-url> [--policy <path>] [--json] [--strict] [--ai-guard] [--keep-sandbox]');
+    }
+    if (positionals.length > 1) {
+      throw new CliArgsError(`Unexpected argument: ${positionals[1]}`);
+    }
+    return { command: 'scan', target: positionals[0], help: false, version: false, options };
   }
 
   if (command !== 'rollback' && command !== 'explain' && positionals.length > 0) {

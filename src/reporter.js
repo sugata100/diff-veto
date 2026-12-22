@@ -96,7 +96,6 @@ function appendFindingsLines(lines, findings, color) {
  *
  * @param {object} report
  * @param {{ json?: boolean, color?: boolean }} [options]
- * @returns {string}
  */
 export function formatCheckReport(report, { json = false, color = false } = {}) {
   if (json) {
@@ -146,11 +145,49 @@ export function formatCheckReport(report, { json = false, color = false } = {}) 
 }
 
 /**
- * Format a `diff-veto contract init` result for stdout.
+ * Format a `diff-veto scan` sandbox & reachability report for stdout.
  *
- * @param {{ contractPath: string, contract: object, overwritten: boolean }} result
- * @param {{ json?: boolean }} [options]
- * @returns {string}
+ * @param {object} report
+ * @param {{ json?: boolean, color?: boolean }} [options]
+ */
+export function formatSandboxScanReport(report, { json = false, color = false } = {}) {
+  if (json) {
+    return JSON.stringify(report, null, 2);
+  }
+
+  const lines = [
+    paint(`diff-veto v${report.version} - sandbox scan`, ANSI.bold, color),
+    `Target:       ${redactSecrets(report.target)} (${report.targetType})`,
+    `Sandbox:      hooksNeutralized=${report.sandbox.hooksNeutralized}, lifecycleScriptsExecuted=false, cleanedUp=${report.sandbox.cleanedUp}`,
+  ];
+  if (report.sandbox.sandboxDir) {
+    lines.push(`Sandbox dir:  ${report.sandbox.sandboxDir}`);
+  }
+  lines.push(
+    `Files:        ${report.summary.filesScanned} scanned (skipped symlinks=${report.sandbox.skippedSymlinks}, binary=${report.sandbox.skippedBinary}, oversized=${report.sandbox.skippedOversized})`,
+  );
+  lines.push('');
+  lines.push(`Status:       ${formatRiskBadge(report.risk, color, Boolean(report.strict))}`);
+  lines.push(
+    `Reachability: ${report.summary.reachabilityCount} path(s) ` +
+      `[high=${report.summary.reachabilityHighCount}, medium=${report.summary.reachabilityMediumCount}, sanitized=${report.summary.reachabilitySanitizedCount}]`,
+  );
+
+  if (report.findings.length === 0) {
+    lines.push('');
+    lines.push(paint('No policy or reachability findings reported.', ANSI.green, color));
+    return lines.join('\n');
+  }
+
+  lines.push('');
+  lines.push(paint(`Findings (${report.findings.length}):`, ANSI.bold, color));
+  appendFindingsLines(lines, report.findings, color);
+
+  return lines.join('\n');
+}
+
+/**
+ * Format a `diff-veto contract init` result for stdout.
  */
 export function formatContractInitReport(result, { json = false } = {}) {
   if (json) {
@@ -176,10 +213,6 @@ export function formatContractInitReport(result, { json = false } = {}) {
 
 /**
  * Format a `diff-veto contract status` result for stdout.
- *
- * @param {{ active: boolean, contractPath: string | null, contract: object | null }} result
- * @param {{ json?: boolean, color?: boolean }} [options]
- * @returns {string}
  */
 export function formatContractStatusReport(result, { json = false, color = false } = {}) {
   if (json) {
@@ -191,7 +224,7 @@ export function formatContractStatusReport(result, { json = false, color = false
   }
 
   const { contract } = result;
-  const lines = [
+  return [
     paint('Active Execution Contract', ANSI.bold, color),
     `Path:                  ${result.contractPath}`,
     `Schema Version:        ${contract.schemaVersion}`,
@@ -202,17 +235,11 @@ export function formatContractStatusReport(result, { json = false, color = false
     `Allowed Files:         ${contract.allowedFiles.length > 0 ? contract.allowedFiles.join(', ') : '(unrestricted)'}`,
     `Frozen Symbols:        ${contract.frozenSymbols.length > 0 ? contract.frozenSymbols.join(', ') : '(none)'}`,
     `Limits:                files <= ${contract.limits.maxFilesChanged}, lines <= ${contract.limits.maxLinesChanged}, deleted <= ${contract.limits.maxLinesDeleted}, deletionRatio <= ${contract.limits.maxDeletionRatio}`,
-  ];
-
-  return lines.join('\n');
+  ].join('\n');
 }
 
 /**
  * Format a `diff-veto contract verify` result for stdout.
- *
- * @param {object} report
- * @param {{ json?: boolean, color?: boolean }} [options]
- * @returns {string}
  */
 export function formatContractVerifyReport(report, { json = false, color = false } = {}) {
   if (json) {
@@ -252,13 +279,6 @@ export function formatContractVerifyReport(report, { json = false, color = false
   return lines.join('\n');
 }
 
-/**
- * Format the outcome of an interactive approval prompt.
- *
- * @param {{ approved: boolean, note: string, overridden: boolean }} result
- * @param {{ color?: boolean }} [options]
- * @returns {string}
- */
 export function formatApprovalOutcome(result, { color = false } = {}) {
   const lines = [];
   if (result.approved) {
@@ -275,12 +295,6 @@ export function formatApprovalOutcome(result, { color = false } = {}) {
   return lines.join('\n');
 }
 
-/**
- * Format a `diff-veto init` result for stdout.
- *
- * @param {{ policyPath: string, overwritten: boolean, gitignoreUpdated?: boolean }} result
- * @returns {string}
- */
 export function formatInitReport(result) {
   const action = result.overwritten ? 'Overwrote' : 'Created';
   const lines = [`${action} policy file: ${result.policyPath}`];
@@ -290,12 +304,6 @@ export function formatInitReport(result) {
   return lines.join('\n');
 }
 
-/**
- * Format a `diff-veto install-hook` result for stdout.
- *
- * @param {{ hookPath: string, backupPath: string | null }} result
- * @returns {string}
- */
 export function formatInstallHookReport(result) {
   const lines = [];
   if (result.backupPath) {
@@ -305,13 +313,6 @@ export function formatInstallHookReport(result) {
   return lines.join('\n');
 }
 
-/**
- * Format a `diff-veto hook install` result for stdout.
- *
- * @param {{ hooksDir: string, hooks: Array<object> }} result
- * @param {{ json?: boolean }} [options]
- * @returns {string}
- */
 export function formatHookInstallReport(result, { json = false } = {}) {
   if (json) {
     return JSON.stringify(result, null, 2);
@@ -324,13 +325,6 @@ export function formatHookInstallReport(result, { json = false } = {}) {
   return lines.join('\n');
 }
 
-/**
- * Format a `diff-veto hook uninstall` result for stdout.
- *
- * @param {{ hooksDir: string, hooks: Array<object> }} result
- * @param {{ json?: boolean }} [options]
- * @returns {string}
- */
 export function formatHookUninstallReport(result, { json = false } = {}) {
   if (json) {
     return JSON.stringify(result, null, 2);
@@ -342,13 +336,6 @@ export function formatHookUninstallReport(result, { json = false } = {}) {
   return lines.join('\n');
 }
 
-/**
- * Format a `diff-veto hook status` result for stdout.
- *
- * @param {{ hooksDir: string, hooks: Array<object> }} result
- * @param {{ json?: boolean }} [options]
- * @returns {string}
- */
 export function formatHookStatusReport(result, { json = false } = {}) {
   if (json) {
     return JSON.stringify(result, null, 2);
@@ -367,17 +354,6 @@ export function formatHookStatusReport(result, { json = false } = {}) {
   return lines.join('\n');
 }
 
-/**
- * Format a `diff-veto checkpoint` result for stdout.
- *
- * @param {{
- *   checkpointId: string,
- *   ref: string,
- *   reason: string | null,
- *   agent: string | null
- * }} result
- * @returns {string}
- */
 export function formatCheckpointReport(result) {
   const lines = [
     `Created checkpoint: ${result.checkpointId}`,
@@ -393,19 +369,6 @@ export function formatCheckpointReport(result) {
   return lines.join('\n');
 }
 
-/**
- * Format a `diff-veto rollback` result for stdout.
- *
- * @param {{
- *   checkpointId: string,
- *   mode: 'file' | 'full',
- *   file: string | null,
- *   fileAction: 'restored' | 'removed' | null,
- *   restoredFiles: string[],
- *   removedFiles: string[]
- * }} result
- * @returns {string}
- */
 export function formatRollbackReport(result) {
   if (result.mode === 'file') {
     if (result.fileAction === 'restored') {
@@ -421,13 +384,6 @@ export function formatRollbackReport(result) {
   ].join('\n');
 }
 
-/**
- * Format a `diff-veto explain` timeline report for stdout.
- *
- * @param {object | null} entry
- * @param {{ json?: boolean, color?: boolean }} [options]
- * @returns {string}
- */
 export function formatExplainReport(entry, { json = false, color = false } = {}) {
   if (json) {
     return JSON.stringify(entry, null, 2);
@@ -486,12 +442,6 @@ export function formatExplainReport(entry, { json = false, color = false } = {})
   return lines.join('\n');
 }
 
-/**
- * Format an error message for stderr.
- *
- * @param {unknown} err
- * @returns {string}
- */
 export function formatError(err) {
   const message = err instanceof Error ? err.message : String(err);
   return `Error: ${redactSecrets(message)}`;
