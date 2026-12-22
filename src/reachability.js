@@ -1,7 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import path from 'node:path';
-import { Language, Parser } from 'web-tree-sitter';
 import { normalizePath } from './glob.js';
 
 const require = createRequire(import.meta.url);
@@ -140,6 +139,8 @@ const SECRET_REDACTION_RES = Object.freeze([
 
 const BINARY_CHECK_CHARS = 8192;
 
+let wasmModulePromise = null;
+let wasmUnavailable = false;
 let parserInitPromise = null;
 const languagePromises = new Map();
 const parserInstances = new Map();
@@ -216,19 +217,32 @@ function resolveGrammarWasmPath(language) {
       // Try next grammar candidate
     }
   }
-  throw new Error(
-    `Unable to resolve Tree-sitter WASM grammar for "${language}". Tried: ${candidates.join(', ')}`,
-  );
+  return null;
 }
 
 async function ensureParserInitialized() {
-  if (!parserInitPromise) {
-    parserInitPromise = Parser.init().catch((err) => {
-      parserInitPromise = null;
-      throw err;
+  if (wasmUnavailable) {
+    return null;
+  }
+  if (!wasmModulePromise) {
+    wasmModulePromise = import('web-tree-sitter').catch(() => {
+      wasmUnavailable = true;
+      return null;
     });
   }
-  return parserInitPromise;
+  const mod = await wasmModulePromise;
+  if (!mod?.Parser || !mod?.Language) {
+    wasmUnavailable = true;
+    return null;
+  }
+  if (!parserInitPromise) {
+    parserInitPromise = mod.Parser.init().catch(() => {
+      wasmUnavailable = true;
+      return null;
+    });
+  }
+  const initOk = await parserInitPromise;
+  return initOk === false ? null : mod;
 }
 
 async function getLanguage(language) {
@@ -237,8 +251,11 @@ async function getLanguage(language) {
   if (!cached) {
     cached = (async () => {
       const wasmPath = resolveGrammarWasmPath(language);
+      if (!wasmPath) return null;
+      const mod = await ensureParserInitialized();
+      if (!mod) return null;
       const wasmBytes = await readFile(wasmPath);
-      return Language.load(wasmBytes);
+      return mod.Language.load(wasmBytes);
     })().catch((err) => {
       languagePromises.delete(language);
       throw err;
@@ -252,7 +269,10 @@ async function getParser(language) {
   let parser = parserInstances.get(language);
   if (!parser) {
     const lang = await getLanguage(language);
-    parser = new Parser();
+  if (!lang) return null;
+    const mod = await ensureParserInitialized();
+    if (!mod) return null;
+    parser = new mod.Parser();
     parser.setLanguage(lang);
     parserInstances.set(language, parser);
   }
@@ -1129,6 +1149,14 @@ export async function analyzeReachability({ filePath, content = '' } = {}) {
   }
 
   const parser = await getParser(language);
+  if (!parser) {
+    return {
+      supported: false,
+      language: null,
+      paths: [],
+      summary: { totalPaths: 0, highConfidence: 0, mediumConfidence: 0, sanitized: 0 },
+    };
+  }
   let tree = null;
 
   try {

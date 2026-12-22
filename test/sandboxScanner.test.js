@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -23,6 +24,34 @@ const execFileAsync = promisify(execFile);
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const CLI_PATH = path.resolve(__dirname, '..', 'bin', 'cli.js');
+
+const require = createRequire(import.meta.url);
+
+function canResolveAny(specifiers) {
+  for (const specifier of specifiers) {
+    try {
+      require.resolve(specifier);
+      return true;
+    } catch {
+      // Try next grammar package candidate
+    }
+  }
+  return false;
+}
+
+const HAS_WASM_AST =
+  canResolveAny(['web-tree-sitter']) &&
+  canResolveAny([
+    'tree-sitter-wasms/out/tree-sitter-javascript.wasm',
+    'tree-sitter-javascript/tree-sitter-javascript.wasm',
+    '@vscode/tree-sitter-wasm/wasm/tree-sitter-javascript.wasm',
+  ]) &&
+  canResolveAny([
+    'tree-sitter-wasms/out/tree-sitter-typescript.wasm',
+    'tree-sitter-typescript/tree-sitter-typescript.wasm',
+    '@vscode/tree-sitter-wasm/wasm/tree-sitter-typescript.wasm',
+  ]);
+
 
 const SYNTHETIC_AWS_KEY = ['AKIA', '0123456789ABCDEF'].join('');
 const SYNTHETIC_ANTHROPIC_KEY = ['sk', '-ant-api03-', 'A1B2C3D4E5F6G7H8I9J0K1L2'].join('');
@@ -109,7 +138,11 @@ describe('src/sandboxScanner.js - target validation and env sanitization', () =>
 });
 
 describe('src/reachability.js - pure-WASM AST source-to-sink modeling', () => {
-  test('maps unsanitized HTTP, CLI, and env sources to sinks with non-weaponized regression stubs', async () => {
+  test('maps unsanitized HTTP, CLI, and env sources to sinks with non-weaponized regression stubs', async (t) => {
+    if (!HAS_WASM_AST) {
+      t.skip('web-tree-sitter or WASM grammars not installed');
+      return;
+    }
     const code = [
       "import { exec } from 'node:child_process';",
       "import { writeFileSync } from 'node:fs';",
@@ -161,7 +194,11 @@ describe('src/reachability.js - pure-WASM AST source-to-sink modeling', () => {
     }
   });
 
-  test('recognizes sanitizers/guards and ignores safe parameterized SQL & execFile without shell', async () => {
+  test('recognizes sanitizers/guards and ignores safe parameterized SQL & execFile without shell', async (t) => {
+    if (!HAS_WASM_AST) {
+      t.skip('web-tree-sitter or WASM grammars not installed');
+      return;
+    }
     const code = [
       "import { execFile } from 'node:child_process';",
       'export function safeHandler(req, db, el) {',
@@ -206,11 +243,24 @@ describe('src/reachability.js - pure-WASM AST source-to-sink modeling', () => {
       filePath: 'src/broken.ts',
       content: 'export function bad( { eval(req.body.x ',
     });
-    assert.equal(broken.supported, true);
-
     const after = getReachabilityStats();
-    assert.equal(after.treesCreated, before.treesCreated + 1);
-    assert.equal(after.treesDeleted, before.treesDeleted + 1);
+    if (!HAS_WASM_AST) {
+      assert.deepEqual(broken, {
+        supported: false,
+        language: null,
+        paths: [],
+        summary: {
+          totalPaths: 0,
+          highConfidence: 0,
+          mediumConfidence: 0,
+          sanitized: 0,
+        },
+      });
+    } else {
+      assert.equal(broken.supported, true);
+      assert.equal(after.treesCreated, before.treesCreated + 1);
+      assert.equal(after.treesDeleted, before.treesDeleted + 1);
+    }
     assert.equal(after.activeTrees, 0);
   });
 });
@@ -261,7 +311,11 @@ describe('Sandboxed scanner end-to-end isolation, redaction, and CLI integration
       assert.equal(serialized.includes(SYNTHETIC_ANTHROPIC_KEY), false);
       assert.match(serialized, /\[REDACTED\]/);
       assert.ok(report.findings.some((f) => f.ruleId === 'AI_PROMPT_INJECTION'));
-      assert.ok(report.reachabilityPaths.some((p) => p.sink.kind === 'command-exec'));
+      if (HAS_WASM_AST) {
+        assert.ok(report.reachabilityPaths.some((p) => p.sink.kind === 'command-exec'));
+      } else {
+        assert.deepEqual(report.reachabilityPaths, []);
+      }
 
       // keepSandbox: true retains directory for inspection
       const kept = await runSandboxScan({ target: repo, keepSandbox: true });
@@ -307,7 +361,8 @@ describe('Sandboxed scanner end-to-end isolation, redaction, and CLI integration
         encoding: 'utf8',
         windowsHide: true,
       }).catch((err) => err);
-      assert.equal(subErr.code, 2);
+        assert.equal(subErr.status ?? subErr.code, 2);
+        assert.match(String(subErr.stderr ?? ''), /upload-pack|invalid|unknown|usage|target/i);
       assert.equal(await readFile(outsideFile, 'utf8'), 'outside secret');
     } finally {
       await rm(repo, { recursive: true, force: true });
