@@ -469,6 +469,76 @@ function mergeFileDiffEntries(lists) {
 export async function collectGitDiffs(dir = process.cwd(), { gitChanges = null } = {}) {
   const repoRoot = gitChanges?.repoRoot || (await assertGitRepo(dir)).repoRoot;
 
+  if (gitChanges?.diffSource?.range) {
+    const rangeSpec = gitChanges.diffSource.range;
+    const baseArgs = [
+      '-c',
+      'core.quotepath=false',
+      'diff',
+      '-U0',
+      '--no-ext-diff',
+      '--no-color',
+      '--src-prefix=a/',
+      '--dst-prefix=b/',
+    ];
+
+    let rangeRes;
+    try {
+      rangeRes = await execGit([...baseArgs, rangeSpec], { cwd: repoRoot });
+    } catch (err) {
+      if (gitChanges.diffSource.mode === 'commit' && gitChanges.diffSource.commitSha) {
+        rangeRes = await execGit(
+          [...baseArgs, EMPTY_TREE_HASH, gitChanges.diffSource.commitSha],
+          { cwd: repoRoot },
+        );
+      } else {
+        throw err;
+      }
+    }
+
+    const parsed = parseUnifiedDiff(rangeRes.stdout);
+    const allowedFiles = Array.isArray(gitChanges.files)
+      ? new Set(gitChanges.files.map((f) => f.path))
+      : null;
+
+    return parsed.filter((entry) => !allowedFiles || allowedFiles.has(entry.file));
+  }
+
+  if (gitChanges?.diffSource?.range) {
+    const rangeSpec = gitChanges.diffSource.range;
+    const baseArgs = [
+      '-c',
+      'core.quotepath=false',
+      'diff',
+      '-U0',
+      '--no-ext-diff',
+      '--no-color',
+      '--src-prefix=a/',
+      '--dst-prefix=b/',
+    ];
+
+    let rangeRes;
+    try {
+      rangeRes = await execGit([...baseArgs, rangeSpec], { cwd: repoRoot });
+    } catch (err) {
+      if (gitChanges.diffSource.mode === 'commit' && gitChanges.diffSource.commitSha) {
+        rangeRes = await execGit(
+          [...baseArgs, EMPTY_TREE_HASH, gitChanges.diffSource.commitSha],
+          { cwd: repoRoot },
+        );
+      } else {
+        throw err;
+      }
+    }
+
+    const parsed = parseUnifiedDiff(rangeRes.stdout);
+    const allowedFiles = Array.isArray(gitChanges.files)
+      ? new Set(gitChanges.files.map((f) => f.path))
+      : null;
+
+    return parsed.filter((entry) => !allowedFiles || allowedFiles.has(entry.file));
+  }
+
   const [unstagedRes, stagedRes, untrackedPaths] = await Promise.all([
     execGit(
       [

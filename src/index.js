@@ -54,7 +54,7 @@ import {
   findPackageJsonDependencyRanges,
   parseUnifiedDiff,
 } from './diffParser.js';
-import { assertGitRepo, collectGitChanges, GitError, hasHeadCommit, isGitRepo } from './git.js';
+import { assertGitRepo, collectGitChanges, GitError, hasHeadCommit, isGitRepo, collectGitRangeChanges } from './git.js';
 import {
   findMatchingPattern,
   globToRegExp,
@@ -186,6 +186,8 @@ export async function checkRepository({
   dir = process.cwd(),
   policyPath = null,
   contractPath = null,
+  range = null,
+  commit = null,
   cwd = process.cwd(),
   strict = false,
   aiGuard = false,
@@ -193,7 +195,10 @@ export async function checkRepository({
   sessionState = null,
 } = {}) {
   const resolvedDir = path.resolve(cwd, dir);
-  const gitChanges = await collectGitChanges(resolvedDir);
+  const gitChanges =
+    range || commit
+      ? await collectGitRangeChanges(resolvedDir, { range, commit })
+      : await collectGitChanges(resolvedDir);
   const loaded = await loadPolicy({
     repoRoot: gitChanges.repoRoot,
     dir: resolvedDir,
@@ -266,6 +271,7 @@ export async function checkRepository({
   });
 
   const report = {
+    ...(gitChanges.diffSource ? { diffSource: gitChanges.diffSource } : {}),
     version: getPackageVersion(),
     repoRoot: gitChanges.repoRoot,
     policySource: loaded.source,
@@ -428,6 +434,8 @@ export async function runCli(argv = process.argv.slice(2), io = {}) {
         dir: targetDir,
         policyPath: parsed.options.policy,
         contractPath: parsed.options.contract || null,
+        range: parsed.options.range || null,
+        commit: parsed.options.commit || null,
         cwd,
         strict: Boolean(parsed.options.strict),
         aiGuard: Boolean(parsed.options.aiGuard),
@@ -661,6 +669,7 @@ export {
   CheckpointError,
   CliArgsError,
   collectGitChanges,
+  collectGitRangeChanges,
   collectGitDiffs,
   CONTRACT_FILENAME,
   CONTRACT_RULES,
