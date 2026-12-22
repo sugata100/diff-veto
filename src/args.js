@@ -46,7 +46,7 @@ function parseNumberFlag(flag, raw, { integer = false } = {}) {
  * - `diff-veto --help | -h | help [command]`
  * - `diff-veto --version | -v | -V`
  * - `diff-veto init [--dir <path>] [--force]`
- * - `diff-veto check [--dir <path>] [--policy <path>] [--contract <path>] [--json] [--strict] [--ai-guard] [--non-interactive] [--allow-override] [--reason <intent>] [--agent <name>]`
+ * - `diff-veto check [--dir <path>] [--policy <path>] [--contract <path>] [--range <rev-range>] [--commit <sha>] [--json] [--strict] [--ai-guard] [--non-interactive] [--allow-override] [--reason <intent>] [--agent <name>]`
  * - `diff-veto run --reason "<why>" [--agent "<name>"] [--auto-rollback] [--strict] [--ai-guard] [--non-interactive] [--allow-override] [--dir <path>] [--policy <path>] -- <command...>`
  * - `diff-veto hook install [--hook <pre-commit|pre-push|all>] [--strict] [--ai-guard] [--contract <path>] [--dir <path>] [--json]`
  * - `diff-veto hook uninstall [--hook <pre-commit|pre-push|all>] [--dir <path>] [--json]`
@@ -292,6 +292,10 @@ export function parseCliArgs(argv = []) {
       flag === '--contract'
     ) {
       options.contract = readValue();
+      } else if (command === 'check' && flag === '--range') {
+        options.range = readValue();
+      } else if (command === 'check' && flag === '--commit') {
+        options.commit = readValue();
     } else if (
       (command === 'check' ||
         command === 'explain' ||
@@ -450,7 +454,14 @@ export function parseCliArgs(argv = []) {
     };
   }
 
-  const result = { command, help: false, version: false, options };
+    if (command === 'check') {
+      if (options.range && options.commit) {
+        throw new CliArgsError('Options --range and --commit cannot be used together.');
+      }
+      if (options.range === null) delete options.range;
+      if (options.commit === null) delete options.commit;
+    }
+    const result = { command, help: false, version: false, options };
   if (adapter) {
     result.adapter = adapter;
   }

@@ -444,3 +444,107 @@ export async function collectGitChanges(dir = process.cwd()) {
     },
   };
 }
+
+function normalizeRangeSpec({ range, commit }) {
+  if (range && commit) {
+    throw new GitError("Specify either range or commit, not both.", {
+      code: "INVALID_RANGE",
+    });
+  }
+  if (commit) {
+    const trimmed = commit.trim();
+    if (!trimmed || trimmed.startsWith("-")) {
+      throw new GitError(`Invalid commit ref: ${commit}`, { code: "INVALID_RANGE" });
+    }
+    return {
+      mode: "commit",
+      spec: `${trimmed}~1..${trimmed}`,
+      commitSha: trimmed,
+      fallbackEmptyTreeSpec: trimmed,
+    };
+  }
+  const trimmedRange = (range || "").trim();
+  if (!trimmedRange || trimmedRange.startsWith("-")) {
+    throw new GitError(`Invalid Git range: ${range}`, { code: "INVALID_RANGE" });
+  }
+  return {
+    mode: "range",
+    spec: trimmedRange,
+    fallbackEmptyTreeSpec: null,
+  };
+}
+
+export async function collectGitRangeChanges(dir = process.cwd(), target = {}) {
+  const { repoRoot } = await assertGitRepo(dir);
+  const resolved = normalizeRangeSpec(target);
+
+  let diffRes;
+  try {
+    diffRes = await execGit(
+      ["diff", "--numstat", "-z", "--no-ext-diff", "--no-color", resolved.spec],
+      { cwd: repoRoot },
+    );
+  } catch (err) {
+    if (resolved.mode === "commit" && resolved.fallbackEmptyTreeSpec) {
+      diffRes = await execGit(
+        [
+          "diff",
+          "--numstat",
+          "-z",
+          "--no-ext-diff",
+          "--no-color",
+          EMPTY_TREE_HASH,
+          resolved.fallbackEmptyTreeSpec,
+        ],
+        { cwd: repoRoot },
+      );
+    } else {
+      throw err;
+    }
+  }
+
+  const stats = parseNumstatZ(diffRes.stdout).filter(
+    (entry) => !isInternalDiffVetoPath(entry.path),
+  );
+
+  const files = stats
+    .map((entry) => ({
+      path: entry.path,
+      origPath: entry.origPath,
+      indexStatus: " ",
+      worktreeStatus: " ",
+      staged: false,
+      unstaged: false,
+      untracked: false,
+      added: entry.added,
+      deleted: entry.deleted,
+      binary: entry.binary,
+    }))
+    .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+
+  let linesAdded = 0;
+  let linesDeleted = 0;
+  for (const file of files) {
+    linesAdded += file.added;
+    linesDeleted += file.deleted;
+  }
+
+  return {
+    repoRoot,
+    diffSource: {
+      mode: resolved.mode,
+      range: resolved.spec,
+      ...(resolved.mode === "commit" ? { commitSha: resolved.fallbackEmptyTreeSpec } : {}),
+    },
+    files,
+    totals: {
+      filesChanged: files.length,
+      stagedFiles: 0,
+      unstagedFiles: 0,
+      untrackedFiles: 0,
+      linesAdded,
+      linesDeleted,
+      linesChanged: linesAdded + linesDeleted,
+    },
+  };
+}
