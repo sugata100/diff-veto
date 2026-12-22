@@ -434,6 +434,8 @@ export async function runCli(argv = process.argv.slice(2), io = {}) {
         dir: targetDir,
         policyPath: parsed.options.policy,
         contractPath: parsed.options.contract || null,
+        range: parsed.options.range || null,
+        commit: parsed.options.commit || null,
         cwd,
         strict: Boolean(parsed.options.strict),
         aiGuard: Boolean(parsed.options.aiGuard),
