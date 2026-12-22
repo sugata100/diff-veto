@@ -1730,7 +1730,7 @@
       "owner": "src/supplyChain.js",
       "priority": "P1",
       "primitive": "osv-sqlite-and-sarif",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 193,
@@ -1739,7 +1739,7 @@
       "owner": "src/supplyChain.js",
       "priority": "P1",
       "primitive": "osv-sqlite-and-sarif",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 194,
@@ -1748,7 +1748,7 @@
       "owner": "src/supplyChain.js",
       "priority": "P1",
       "primitive": "osv-sqlite-and-sarif",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 195,
@@ -1757,7 +1757,7 @@
       "owner": "src/supplyChain.js",
       "priority": "P1",
       "primitive": "osv-sqlite-and-sarif",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 196,
@@ -1766,7 +1766,7 @@
       "owner": "src/supplyChain.js",
       "priority": "P1",
       "primitive": "osv-sqlite-and-sarif",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 197,
@@ -1775,7 +1775,7 @@
       "owner": "src/supplyChain.js",
       "priority": "P1",
       "primitive": "osv-sqlite-and-sarif",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 198,
@@ -1784,7 +1784,7 @@
       "owner": "src/supplyChain.js",
       "priority": "P1",
       "primitive": "osv-sqlite-and-sarif",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 199,
@@ -1793,7 +1793,7 @@
       "owner": "src/supplyChain.js",
       "priority": "P1",
       "primitive": "osv-sqlite-and-sarif",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 200,
@@ -1802,7 +1802,7 @@
       "owner": "src/supplyChain.js",
       "priority": "P1",
       "primitive": "osv-sqlite-and-sarif",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 201,
@@ -1811,7 +1811,7 @@
       "owner": "src/supplyChain.js",
       "priority": "P1",
       "primitive": "osv-sqlite-and-sarif",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 202,
@@ -1820,7 +1820,7 @@
       "owner": "src/supplyChain.js",
       "priority": "P1",
       "primitive": "osv-sqlite-and-sarif",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 203,
@@ -1829,7 +1829,7 @@
       "owner": "src/supplyChain.js",
       "priority": "P1",
       "primitive": "osv-sqlite-and-sarif",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 204,
@@ -1838,7 +1838,7 @@
       "owner": "src/supplyChain.js",
       "priority": "P1",
       "primitive": "osv-sqlite-and-sarif",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 205,
@@ -1847,7 +1847,7 @@
       "owner": "src/supplyChain.js",
       "priority": "P1",
       "primitive": "osv-sqlite-and-sarif",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 206,
@@ -1856,7 +1856,7 @@
       "owner": "src/supplyChain.js",
       "priority": "P1",
       "primitive": "osv-sqlite-and-sarif",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 207,
@@ -1865,7 +1865,7 @@
       "owner": "src/supplyChain.js",
       "priority": "P1",
       "primitive": "osv-sqlite-and-sarif",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 208,
@@ -1874,7 +1874,7 @@
       "owner": "src/supplyChain.js",
       "priority": "P1",
       "primitive": "osv-sqlite-and-sarif",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 209,
@@ -1883,7 +1883,7 @@
       "owner": "src/supplyChain.js",
       "priority": "P1",
       "primitive": "osv-sqlite-and-sarif",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 210,
@@ -1892,7 +1892,7 @@
       "owner": "src/supplyChain.js",
       "priority": "P1",
       "primitive": "osv-sqlite-and-sarif",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 211,
@@ -1901,7 +1901,7 @@
       "owner": "src/supplyChain.js",
       "priority": "P1",
       "primitive": "osv-sqlite-and-sarif",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 212,
@@ -1910,7 +1910,7 @@
       "owner": "src/supplyChain.js",
       "priority": "P1",
       "primitive": "osv-sqlite-and-sarif",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 213,
@@ -1919,7 +1919,7 @@
       "owner": "src/supplyChain.js",
       "priority": "P1",
       "primitive": "osv-sqlite-and-sarif",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 214,
@@ -1928,7 +1928,7 @@
       "owner": "src/supplyChain.js",
       "priority": "P1",
       "primitive": "osv-sqlite-and-sarif",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 215,
@@ -1937,7 +1937,7 @@
       "owner": "src/supplyChain.js",
       "priority": "P1",
       "primitive": "osv-sqlite-and-sarif",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 216,
@@ -1946,7 +1946,7 @@
       "owner": "src/supplyChain.js",
       "priority": "P1",
       "primitive": "osv-sqlite-and-sarif",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 217,
@@ -1955,7 +1955,7 @@
       "owner": "src/supplyChain.js",
       "priority": "P1",
       "primitive": "osv-sqlite-and-sarif",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 218,
@@ -1964,7 +1964,7 @@
       "owner": "src/supplyChain.js",
       "priority": "P1",
       "primitive": "osv-sqlite-and-sarif",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 219,
@@ -1973,7 +1973,7 @@
       "owner": "src/supplyChain.js",
       "priority": "P1",
       "primitive": "osv-sqlite-and-sarif",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 220,
@@ -1982,7 +1982,7 @@
       "owner": "src/supplyChain.js",
       "priority": "P1",
       "primitive": "osv-sqlite-and-sarif",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 221,
@@ -1991,7 +1991,7 @@
       "owner": "src/supplyChain.js",
       "priority": "P1",
       "primitive": "osv-sqlite-and-sarif",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 222,
@@ -2000,7 +2000,7 @@
       "owner": "src/supplyChain.js",
       "priority": "P1",
       "primitive": "osv-sqlite-and-sarif",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 223,
@@ -2009,7 +2009,7 @@
       "owner": "src/supplyChain.js",
       "priority": "P1",
       "primitive": "osv-sqlite-and-sarif",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 224,
@@ -2018,7 +2018,7 @@
       "owner": "src/supplyChain.js",
       "priority": "P1",
       "primitive": "osv-sqlite-and-sarif",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 225,
@@ -2027,7 +2027,7 @@
       "owner": "src/supplyChain.js",
       "priority": "P1",
       "primitive": "osv-sqlite-and-sarif",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 226,
@@ -2036,7 +2036,7 @@
       "owner": "src/supplyChain.js",
       "priority": "P1",
       "primitive": "osv-sqlite-and-sarif",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 227,
@@ -2045,7 +2045,7 @@
       "owner": "src/supplyChain.js",
       "priority": "P1",
       "primitive": "osv-sqlite-and-sarif",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 228,
@@ -2054,7 +2054,7 @@
       "owner": "src/supplyChain.js",
       "priority": "P1",
       "primitive": "osv-sqlite-and-sarif",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 229,
@@ -2063,7 +2063,7 @@
       "owner": "src/supplyChain.js",
       "priority": "P1",
       "primitive": "osv-sqlite-and-sarif",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 230,
@@ -2072,7 +2072,7 @@
       "owner": "src/supplyChain.js",
       "priority": "P1",
       "primitive": "osv-sqlite-and-sarif",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 231,
@@ -2081,7 +2081,7 @@
       "owner": "src/supplyChain.js",
       "priority": "P1",
       "primitive": "osv-sqlite-and-sarif",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 232,
@@ -2090,7 +2090,7 @@
       "owner": "src/supplyChain.js",
       "priority": "P1",
       "primitive": "osv-sqlite-and-sarif",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 233,
@@ -2099,7 +2099,7 @@
       "owner": "src/supplyChain.js",
       "priority": "P1",
       "primitive": "osv-sqlite-and-sarif",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 234,
@@ -2108,7 +2108,7 @@
       "owner": "src/supplyChain.js",
       "priority": "P1",
       "primitive": "osv-sqlite-and-sarif",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 235,
@@ -2117,7 +2117,7 @@
       "owner": "src/supplyChain.js",
       "priority": "P1",
       "primitive": "osv-sqlite-and-sarif",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 236,
@@ -2126,7 +2126,7 @@
       "owner": "src/supplyChain.js",
       "priority": "P1",
       "primitive": "osv-sqlite-and-sarif",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 237,
@@ -2135,7 +2135,7 @@
       "owner": "src/supplyChain.js",
       "priority": "P1",
       "primitive": "osv-sqlite-and-sarif",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 238,
@@ -2144,7 +2144,7 @@
       "owner": "src/supplyChain.js",
       "priority": "P1",
       "primitive": "osv-sqlite-and-sarif",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 239,
@@ -2153,7 +2153,7 @@
       "owner": "src/supplyChain.js",
       "priority": "P1",
       "primitive": "osv-sqlite-and-sarif",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 240,
@@ -2162,7 +2162,7 @@
       "owner": "src/supplyChain.js",
       "priority": "P1",
       "primitive": "osv-sqlite-and-sarif",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 241,
@@ -2171,7 +2171,7 @@
       "owner": "src/supplyChain.js",
       "priority": "P1",
       "primitive": "osv-sqlite-and-sarif",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 242,
@@ -2180,7 +2180,7 @@
       "owner": "src/supplyChain.js",
       "priority": "P1",
       "primitive": "osv-sqlite-and-sarif",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 243,
@@ -2189,7 +2189,7 @@
       "owner": "src/supplyChain.js",
       "priority": "P1",
       "primitive": "osv-sqlite-and-sarif",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 244,
@@ -2198,7 +2198,7 @@
       "owner": "src/supplyChain.js",
       "priority": "P1",
       "primitive": "osv-sqlite-and-sarif",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 245,
@@ -2207,7 +2207,7 @@
       "owner": "src/supplyChain.js",
       "priority": "P1",
       "primitive": "osv-sqlite-and-sarif",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 246,
@@ -2216,7 +2216,7 @@
       "owner": "src/supplyChain.js",
       "priority": "P1",
       "primitive": "osv-sqlite-and-sarif",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 247,
@@ -2225,7 +2225,7 @@
       "owner": "src/supplyChain.js",
       "priority": "P1",
       "primitive": "osv-sqlite-and-sarif",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 248,
@@ -2234,7 +2234,7 @@
       "owner": "src/supplyChain.js",
       "priority": "P1",
       "primitive": "osv-sqlite-and-sarif",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 249,
@@ -2243,7 +2243,7 @@
       "owner": "src/supplyChain.js",
       "priority": "P1",
       "primitive": "osv-sqlite-and-sarif",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 250,
@@ -2252,7 +2252,7 @@
       "owner": "src/supplyChain.js",
       "priority": "P1",
       "primitive": "osv-sqlite-and-sarif",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 251,
@@ -2261,7 +2261,7 @@
       "owner": "src/supplyChain.js",
       "priority": "P1",
       "primitive": "osv-sqlite-and-sarif",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 252,
@@ -2270,7 +2270,7 @@
       "owner": "src/supplyChain.js",
       "priority": "P1",
       "primitive": "osv-sqlite-and-sarif",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 253,
@@ -2279,7 +2279,7 @@
       "owner": "src/supplyChain.js",
       "priority": "P1",
       "primitive": "osv-sqlite-and-sarif",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 254,
@@ -2288,7 +2288,7 @@
       "owner": "src/supplyChain.js",
       "priority": "P1",
       "primitive": "osv-sqlite-and-sarif",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 255,
@@ -2297,7 +2297,7 @@
       "owner": "src/supplyChain.js",
       "priority": "P1",
       "primitive": "osv-sqlite-and-sarif",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 256,
@@ -2306,7 +2306,7 @@
       "owner": "src/supplyChain.js",
       "priority": "P1",
       "primitive": "osv-sqlite-and-sarif",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 257,
@@ -2315,7 +2315,7 @@
       "owner": "src/supplyChain.js",
       "priority": "P1",
       "primitive": "osv-sqlite-and-sarif",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 258,
@@ -2324,7 +2324,7 @@
       "owner": "src/supplyChain.js",
       "priority": "P1",
       "primitive": "osv-sqlite-and-sarif",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 259,
@@ -2333,7 +2333,7 @@
       "owner": "src/supplyChain.js",
       "priority": "P1",
       "primitive": "osv-sqlite-and-sarif",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 260,
@@ -2342,7 +2342,7 @@
       "owner": "src/supplyChain.js",
       "priority": "P1",
       "primitive": "osv-sqlite-and-sarif",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 261,
@@ -2351,7 +2351,7 @@
       "owner": "src/supplyChain.js",
       "priority": "P1",
       "primitive": "osv-sqlite-and-sarif",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 262,
@@ -2360,7 +2360,7 @@
       "owner": "src/supplyChain.js",
       "priority": "P1",
       "primitive": "osv-sqlite-and-sarif",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 263,
@@ -2369,7 +2369,7 @@
       "owner": "src/supplyChain.js",
       "priority": "P1",
       "primitive": "osv-sqlite-and-sarif",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 264,
@@ -2378,7 +2378,7 @@
       "owner": "src/supplyChain.js",
       "priority": "P1",
       "primitive": "osv-sqlite-and-sarif",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 265,
@@ -2387,7 +2387,7 @@
       "owner": "src/supplyChain.js",
       "priority": "P1",
       "primitive": "osv-sqlite-and-sarif",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 266,
@@ -2396,7 +2396,7 @@
       "owner": "src/supplyChain.js",
       "priority": "P1",
       "primitive": "osv-sqlite-and-sarif",
-      "status": "open"
+      "status": "in-progress"
     },
     {
       "id": 267,
