@@ -32,6 +32,36 @@ function isInternalDiffVetoPath(posixPath) {
  * @param {{ cwd?: string, env?: NodeJS.ProcessEnv }} [options]
  * @returns {Promise<{ stdout: string, stderr: string }>}
  */
+const BLOCKED_GIT_ENV_KEYS = new Set([
+  'GIT_EXTERNAL_DIFF',
+  'GIT_SSH_COMMAND',
+  'GIT_SSH',
+  'GIT_EDITOR',
+  'GIT_SEQUENCE_EDITOR',
+  'GIT_ASKPASS',
+  'SSH_ASKPASS',
+  'GIT_CONFIG_PARAMETERS',
+  'GIT_CONFIG_COUNT',
+]);
+
+function sanitizeGitExecEnv(baseEnv) {
+  const clean = {};
+  for (const [key, value] of Object.entries(baseEnv)) {
+    if (value === undefined) continue;
+    if (
+      BLOCKED_GIT_ENV_KEYS.has(key) ||
+      key.startsWith('GIT_CONFIG_KEY_') ||
+      key.startsWith('GIT_CONFIG_VALUE_')
+    ) {
+      continue;
+    }
+    clean[key] = value;
+  }
+  clean.GIT_TERMINAL_PROMPT = '0';
+  clean.GIT_CONFIG_NOSYSTEM = '1';
+  return clean;
+}
+
 export async function execGit(args, { cwd = process.cwd(), env = undefined } = {}) {
   try {
     const execOptions = {
@@ -41,7 +71,7 @@ export async function execGit(args, { cwd = process.cwd(), env = undefined } = {
       windowsHide: true,
     };
     if (env) {
-      execOptions.env = env;
+      execOptions.env = sanitizeGitExecEnv(env);
     }
     const result = await execFileAsync('git', args, execOptions);
     return {
