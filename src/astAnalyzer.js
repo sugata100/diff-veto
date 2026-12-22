@@ -162,7 +162,7 @@ export function getAstAnalyzerStats() {
     cachedLanguages: Array.from(languagePromises.keys()),
     treesCreated: runtimeStats.treesCreated,
     treesDeleted: runtimeStats.treesDeleted,
-    activeTrees: runtimeStats.treesCreated - runtimeStats.treesDeleted,
+    activeTrees: Math.max(0, runtimeStats.treesCreated - runtimeStats.treesDeleted),
   };
 }
 
