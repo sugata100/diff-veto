@@ -216,10 +216,22 @@ export function validateScanTarget(rawTarget, { cwd = process.cwd(), allowedBase
   const resolvedPath = path.resolve(cwd, trimmed);
   if (allowedBaseDir) {
     const resolvedBase = path.resolve(allowedBaseDir);
-    const rel = path.relative(resolvedBase, resolvedPath);
+    let realBase = resolvedBase;
+    let realTarget = resolvedPath;
+    try {
+      realBase = fs.realpathSync(resolvedBase);
+    } catch {
+      // Base may not exist yet in unit tests; fall back to lexical resolvedBase
+    }
+    try {
+      realTarget = fs.realpathSync(resolvedPath);
+    } catch {
+      // Target may not exist yet; fall back to lexical resolvedPath
+    }
+    const rel = path.relative(realBase, realTarget);
     if (rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
       throw new SandboxError(
-        `Local scan path escapes allowed base directory (${resolvedBase}).`,
+        `Local scan path escapes allowed base directory (${realBase}).`,
         { code: 'SANDBOX_PATH_TRAVERSAL' },
       );
     }
