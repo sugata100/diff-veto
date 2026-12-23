@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { analyzeReachability, detectReachabilityLanguage } from './reachability.js';
 
 const MAX_SNIPPET_CHARS = 1500;
 const MAX_CANDIDATES = 12;
@@ -37,6 +38,7 @@ function scoreSurfaceFile(relPath) {
 }
 
 export function buildAttackSurfaceSlice(repoRoot, files = [], vulnFindings = []) {
+
   const candidates = [];
   const seen = new Set();
   let usedChars = 0;
@@ -158,6 +160,46 @@ export function normalizeVerdicts(rawParsed) {
   return [...deduped.values()];
 }
 
+
+export async function collectReachabilityHints(repoRoot, files = [], options = {}) {
+  const maxFiles = options.maxFiles ?? 8;
+  const maxBytes = options.maxBytes ?? 64000;
+  const hints = [];
+
+  const ranked = [...files]
+    .filter((rel) => Boolean(detectReachabilityLanguage(rel)))
+    .sort((a, b) => scoreSurfaceFile(b) - scoreSurfaceFile(a) || a.localeCompare(b))
+    .slice(0, maxFiles);
+
+  for (const rel of ranked) {
+    try {
+      const full = path.join(repoRoot, rel);
+      const stat = fs.statSync(full);
+      if (stat.size > maxBytes) continue;
+      const content = fs.readFileSync(full, 'utf8');
+      const result = await analyzeReachability({ filePath: rel, content });
+      const flows = Array.isArray(result?.flows) ? result.flows : Array.isArray(result?.findings) ? result.findings : [];
+      if (flows.length > 0) {
+        hints.push({
+          file: rel,
+          language: detectReachabilityLanguage(rel),
+          flowCount: flows.length,
+          summary: flows.slice(0, 5).map((f) => ({
+            source: f.source ?? f.from ?? null,
+            sink: f.sink ?? f.to ?? null,
+            line: f.line ?? f.sinkLine ?? null,
+            sanitized: Boolean(f.sanitized),
+          })),
+        });
+      }
+    } catch {
+      // ignore unsupported/unreadable/syntax-error files
+    }
+  }
+
+  return hints;
+}
+
 export async function adjudicateSliceWithModel(slice, options = {}) {
   const provider = options.provider || 'openrouter';
   const model = options.model;
@@ -171,7 +213,8 @@ export async function adjudicateSliceWithModel(slice, options = {}) {
     'Return ONLY valid JSON: {"verdicts":[{"file":"","line":null,"ruleId":"","exploitable":false,"confidence":"low|medium|high","rationale":"","remediation":""}]}',
   ].join(' ');
 
-  const userPayload = JSON.stringify(slice);
+  const reachabilityHints = options.reachabilityHints ?? [];
+  const userPayload = JSON.stringify({ ...slice, reachabilityHints });
 
   if (provider === 'gemini') {
     const apiKey = options.apiKey || process.env.GEMINI_API_KEY;
