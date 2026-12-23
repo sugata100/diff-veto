@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { analyzeReachability, detectReachabilityLanguage, getReachabilityStats } from './reachability.js';
 import { formatSandboxScanReport } from './reporter.js';
 import { buildSanitizedGitEnv, runSandboxScan, SandboxError, validateScanTarget } from './sandboxScanner.js';
+import { scanRepositoryTarget } from './repoScanner.js';
 import { scanSupplyChainDiffs } from './supplyChain.js';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -445,7 +446,7 @@ export async function runCli(argv = process.argv.slice(2), io = {}) {
     }
 
     if (parsed.command === 'scan') {
-      const report = await scanRepositorySandbox(parsed.target, {
+      const baseReport = await scanRepositorySandbox(parsed.target, {
         policyPath: parsed.options.policy,
         cwd,
         strict: Boolean(parsed.options.strict),
@@ -454,10 +455,12 @@ export async function runCli(argv = process.argv.slice(2), io = {}) {
         depth: parsed.options.depth,
         maxFiles: parsed.options.maxFiles,
       });
+      const vulnScan = await scanRepositoryTarget(parsed.target, { cwd });
+      const report = { ...baseReport, vulnScan };
       const isJson = Boolean(parsed.options.json);
       const color = Boolean(stdout.isTTY && !env.NO_COLOR && !isJson);
       stdout.write(`${formatSandboxScanReport(report, { json: isJson, color })}\n`);
-      return report.exitCode;
+      return baseReport.exitCode;
     }
 
     if (parsed.command === 'check') {
