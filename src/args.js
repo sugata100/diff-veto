@@ -308,6 +308,21 @@ export function parseCliArgs(argv = []) {
     ) {
       assertNoValue();
       options.aiGuard = true;
+    } else if (command === 'scan' && flag === '--deep') {
+      assertNoValue();
+      options.deep = true;
+    } else if (command === 'scan' && flag === '--provider') {
+      const provider = readValue().toLowerCase();
+      if (provider !== 'openrouter' && provider !== 'gemini') {
+        throw new CliArgsError('Option --provider must be openrouter or gemini.');
+      }
+      options.provider = provider;
+    } else if (command === 'scan' && flag === '--model') {
+      const model = readValue().trim();
+      if (!model) {
+        throw new CliArgsError('Option --model requires a non-empty value.');
+      }
+      options.model = model;
     } else if (command === 'hook' && adapter !== 'claude-code' && flag === '--hook') {
       const values = splitCsvValues(readValue());
       if (values.length === 0) {
