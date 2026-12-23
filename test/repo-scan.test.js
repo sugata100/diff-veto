@@ -40,7 +40,7 @@ test('scanRepositoryTarget scans local fixture and skips symlinks', async () => 
   }
 });
 
-import { buildAttackSurfaceSlice, normalizeVerdicts, redactText } from '../src/deepAdjudicator.js';
+import { buildAttackSurfaceSlice, collectReachabilityHints, normalizeVerdicts, redactText } from '../src/deepAdjudicator.js';
 
 test('deepAdjudicator ranks priority surfaces, redacts secrets, and deduplicates verdicts', () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dv-slicer-'));
@@ -62,6 +62,38 @@ test('deepAdjudicator ranks priority surfaces, redacts secrets, and deduplicates
     assert.equal(verdicts.length, 1);
     assert.equal(verdicts[0].confidence, 'high');
     assert.equal(redactText('https://user:pass@example.com/x').includes('pass'), false);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('collectReachabilityHints collects taint hints and safely skips broken/unsupported files', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dv-reach-'));
+  try {
+    fs.mkdirSync(path.join(tmp, 'src/routes'), { recursive: true });
+    fs.writeFileSync(
+      path.join(tmp, 'src/routes/proxy.js'),
+      [
+        "import { exec } from 'node:child_process';",
+        'export function handleProxy(req) {',
+        '  return exec(req.query.cmd);',
+        '}',
+        '',
+      ].join('\n')
+    );
+    fs.writeFileSync(path.join(tmp, 'src/routes/broken.js'), 'export async function bad( { return;');
+    fs.writeFileSync(path.join(tmp, 'README.md'), '# notes\n');
+
+    const hints = await collectReachabilityHints(tmp, [
+      'README.md',
+      'src/routes/broken.js',
+      'src/routes/proxy.js',
+    ]);
+
+    assert.equal(Array.isArray(hints), true);
+    assert.equal(hints.some((h) => h.file === 'src/routes/proxy.js' && h.flowCount > 0), true);
+    assert.equal(hints.some((h) => h.file === 'src/routes/broken.js'), false);
+    assert.equal(hints.some((h) => h.file === 'README.md'), false);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

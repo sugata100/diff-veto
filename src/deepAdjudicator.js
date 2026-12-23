@@ -178,17 +178,27 @@ export async function collectReachabilityHints(repoRoot, files = [], options = {
       if (stat.size > maxBytes) continue;
       const content = fs.readFileSync(full, 'utf8');
       const result = await analyzeReachability({ filePath: rel, content });
-      const flows = Array.isArray(result?.flows) ? result.flows : Array.isArray(result?.findings) ? result.findings : [];
+      const flows = Array.isArray(result?.paths)
+        ? result.paths
+        : Array.isArray(result?.flows)
+          ? result.flows
+          : Array.isArray(result?.findings)
+            ? result.findings
+            : [];
       if (flows.length > 0) {
         hints.push({
           file: rel,
-          language: detectReachabilityLanguage(rel),
+          language: result?.language || detectReachabilityLanguage(rel),
           flowCount: flows.length,
           summary: flows.slice(0, 5).map((f) => ({
+            ruleId: f.ruleId ?? null,
+            impact: f.impact ?? null,
+            severity: f.severity ?? null,
+            confidence: f.confidence ?? null,
             source: f.source ?? f.from ?? null,
             sink: f.sink ?? f.to ?? null,
             line: f.line ?? f.sinkLine ?? null,
-            sanitized: Boolean(f.sanitized),
+            sanitized: Boolean(f.sanitizerPresent ?? f.sanitized),
           })),
         });
       }
