@@ -74,9 +74,9 @@ test('collectReachabilityHints collects taint hints and safely skips broken/unsu
     fs.writeFileSync(
       path.join(tmp, 'src/routes/proxy.js'),
       [
-        'export async function handleProxy(req) {',
-        "  const target = new URL(req.url).searchParams.get('url');",
-        '  return fetch(target);',
+        "import { exec } from 'node:child_process';",
+        'export function handleProxy(req) {',
+        '  return exec(req.query.cmd);',
         '}',
         '',
       ].join('\n')
