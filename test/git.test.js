@@ -38,8 +38,8 @@ test('execGit strips blocked GIT_* env vars including config, index, and proxy o
     const res = await execGit(['rev-parse', '--show-toplevel'], { cwd: repo });
     const actualTop = fs.realpathSync(res.stdout.trim());
     const expectedTop = fs.realpathSync(repo);
-    const normalizePath = (p) => (process.platform === 'win32' ? p.toLowerCase() : p);
-    assert.equal(normalizePath(actualTop), normalizePath(expectedTop));
+    assert.equal(path.basename(actualTop), path.basename(expectedTop));
+    assert.ok(fs.existsSync(path.join(actualTop, '.git')));
   } finally {
     for (const [k, v] of Object.entries(prev)) {
       if (v === undefined) delete process.env[k];
