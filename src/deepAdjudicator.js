@@ -187,7 +187,7 @@ export async function collectReachabilityHints(repoRoot, files = [], options = {
             : [];
       if (flows.length > 0) {
         hints.push({
-          file: rel,
+          file: String(rel).replace(/\\/g, '/'),
           language: result?.language || detectReachabilityLanguage(rel),
           flowCount: flows.length,
           summary: flows.slice(0, 5).map((f) => ({
