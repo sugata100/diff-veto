@@ -3,7 +3,7 @@ import { analyzeReachability, detectReachabilityLanguage, getReachabilityStats }
 import { formatSandboxScanReport } from './reporter.js';
 import { buildSanitizedGitEnv, runSandboxScan, SandboxError, validateScanTarget } from './sandboxScanner.js';
 import { scanRepositoryTarget } from './repoScanner.js';
-import { adjudicateSliceWithModel, buildAttackSurfaceSlice } from './deepAdjudicator.js';
+import { adjudicateSliceWithModel, buildAttackSurfaceSlice, collectReachabilityHints } from './deepAdjudicator.js';
 import { scanSupplyChainDiffs } from './supplyChain.js';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -459,16 +459,18 @@ export async function runCli(argv = process.argv.slice(2), io = {}) {
       const vulnScan = await scanRepositoryTarget(parsed.target, { cwd });
       let deepAdjudication = null;
       if (parsed.options.deep) {
+        let reachabilityHints = [];
         try {
           const files = Array.isArray(vulnScan?.files) ? vulnScan.files : [];
           const findings = Array.isArray(vulnScan?.findings) ? vulnScan.findings : [];
           const slice = buildAttackSurfaceSlice(cwd, files, findings);
+          reachabilityHints = await collectReachabilityHints(cwd, files);
           deepAdjudication = await adjudicateSliceWithModel(slice, {
             provider: parsed.options.provider || 'openrouter',
-            model: parsed.options.model,
-          });
+            model: parsed.options.model, reachabilityHints });
         } catch (err) {
           deepAdjudication = {
+            reachabilityHints,
             provider: parsed.options.provider || 'openrouter',
             model: parsed.options.model || null,
             error: err instanceof Error ? err.message : String(err),
