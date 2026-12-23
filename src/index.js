@@ -3,6 +3,7 @@ import { analyzeReachability, detectReachabilityLanguage, getReachabilityStats }
 import { formatSandboxScanReport } from './reporter.js';
 import { buildSanitizedGitEnv, runSandboxScan, SandboxError, validateScanTarget } from './sandboxScanner.js';
 import { scanRepositoryTarget } from './repoScanner.js';
+import { adjudicateSliceWithModel, buildAttackSurfaceSlice } from './deepAdjudicator.js';
 import { scanSupplyChainDiffs } from './supplyChain.js';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -456,7 +457,25 @@ export async function runCli(argv = process.argv.slice(2), io = {}) {
         maxFiles: parsed.options.maxFiles,
       });
       const vulnScan = await scanRepositoryTarget(parsed.target, { cwd });
-      const report = { ...baseReport, vulnScan };
+      let deepAdjudication = null;
+      if (parsed.options.deep) {
+        try {
+          const files = Array.isArray(vulnScan?.files) ? vulnScan.files : [];
+          const findings = Array.isArray(vulnScan?.findings) ? vulnScan.findings : [];
+          const slice = buildAttackSurfaceSlice(cwd, files, findings);
+          deepAdjudication = await adjudicateSliceWithModel(slice, {
+            provider: parsed.options.provider || 'openrouter',
+            model: parsed.options.model,
+          });
+        } catch (err) {
+          deepAdjudication = {
+            provider: parsed.options.provider || 'openrouter',
+            model: parsed.options.model || null,
+            error: err instanceof Error ? err.message : String(err),
+          };
+        }
+      }
+      const report = { ...baseReport, vulnScan, deepAdjudication };
       const isJson = Boolean(parsed.options.json);
       const color = Boolean(stdout.isTTY && !env.NO_COLOR && !isJson);
       stdout.write(`${formatSandboxScanReport(report, { json: isJson, color })}\n`);

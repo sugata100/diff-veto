@@ -11,6 +11,8 @@ const CODE_SINKS = [
   { id: 'VULN-EXEC-INTERP', severity: 'high', re: /\b(?:exec|execSync|spawnSync)\s*\(\s*`[^`]*\$\{/ },
   { id: 'VULN-DOM-HTML', severity: 'medium', re: /\bdangerouslySetInnerHTML\b|\binnerHTML\s*=/ },
   { id: 'VULN-TLS-INSECURE', severity: 'high', re: /NODE_TLS_REJECT_UNAUTHORIZED\s*[:=]\s*['"]?0['"]?/ },
+  { id: 'VULN-SSRF-FETCH', severity: 'medium', re: /\b(?:fetch|axios\.(?:get|post|put|delete|request)|http\.request|https\.request)\s*\(\s*(?:req\.|query|params|body|url|target)/ },
+  { id: 'VULN-WEAK-JWT', severity: 'high', re: /(?:jwt\.sign|sign)\s*\([^)]*(?:secret|key)\s*[:=]\s*['"][^'"]{4,}['"]/i },
 ];
 
 const SECRET_PATTERNS = [
@@ -72,4 +74,47 @@ export function inspectManifests(repoRoot) {
     });
   }
   return notes;
+}
+
+export function scanWorkflowFile(relPath, content) {
+  const findings = [];
+  const norm = relPath.replace(/\\/g, '/');
+  if (!/^\.github\/workflows\/[^/]+\.ya?ml$/i.test(norm)) {
+    return findings;
+  }
+
+  const lines = content.split(/\r?\n/);
+  const hasPullRequestTarget = /pull_request_target/.test(content);
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    if (/\$\{\{\s*github\.event\.(?:issue|pull_request|discussion|comment)\.(?:title|body)\s*\}\}/.test(line)) {
+      findings.push({
+        ruleId: 'CI-SCRIPT-INJECTION',
+        severity: 'high',
+        file: relPath,
+        line: i + 1,
+        mode: 'full-scan',
+      });
+    }
+    if (hasPullRequestTarget && /actions\/checkout/.test(line)) {
+      findings.push({
+        ruleId: 'CI-PRT-CHECKOUT',
+        severity: 'critical',
+        file: relPath,
+        line: i + 1,
+        mode: 'full-scan',
+      });
+    }
+    if (/uses:\s*[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+@(?:main|master|v\d+)\b/.test(line)) {
+      findings.push({
+        ruleId: 'CI-UNPINNED-ACTION',
+        severity: 'medium',
+        file: relPath,
+        line: i + 1,
+        mode: 'full-scan',
+      });
+    }
+  }
+  return findings;
 }

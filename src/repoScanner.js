@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execGit } from './git.js';
 import { validateScanTarget } from './sandboxScanner.js';
-import { inspectManifests, scanFileContents } from './vulnRules.js';
+import { inspectManifests, scanFileContents, scanWorkflowFile } from './vulnRules.js';
 
 const MAX_FILE_BYTES = 512 * 1024;
 const MAX_FILES = 2000;
@@ -69,7 +69,7 @@ export async function scanRepositoryTarget(target, options = {}) {
     for (const rel of files) {
       const raw = fs.readFileSync(path.join(repoReal, rel), 'utf8');
       if (raw.includes('\0')) continue;
-      findings.push(...scanFileContents(rel, raw));
+      findings.push(...scanFileContents(rel, raw), ...scanWorkflowFile(rel, raw));
     }
 
     return {
