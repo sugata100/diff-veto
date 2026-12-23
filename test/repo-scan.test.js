@@ -39,3 +39,30 @@ test('scanRepositoryTarget scans local fixture and skips symlinks', async () => 
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+import { buildAttackSurfaceSlice, normalizeVerdicts, redactText } from '../src/deepAdjudicator.js';
+
+test('deepAdjudicator ranks priority surfaces, redacts secrets, and deduplicates verdicts', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dv-slicer-'));
+  try {
+    fs.mkdirSync(path.join(tmp, 'src/routes'), { recursive: true });
+    fs.writeFileSync(path.join(tmp, 'src/routes/auth.js'), 'const key = "sk-live-1234567890abcdef";\n');
+    fs.writeFileSync(path.join(tmp, 'README.md'), '# docs\n');
+
+    const slice = buildAttackSurfaceSlice(tmp, ['README.md', 'src/routes/auth.js'], []);
+    assert.equal(slice.candidates[0].file, 'src/routes/auth.js');
+    assert.equal(slice.candidates[0].excerpt.includes('sk-live-1234567890abcdef'), false);
+
+    const verdicts = normalizeVerdicts({
+      verdicts: [
+        { file: 'src/routes/auth.js', line: 1, ruleId: 'AUTH-1', exploitable: true, confidence: 'HIGH', rationale: 'Bearer abcdef1234567890', remediation: 'Rotate' },
+        { file: 'src/routes/auth.js', line: 1, ruleId: 'AUTH-1', exploitable: true, confidence: 'high', rationale: 'dup', remediation: 'Rotate' },
+      ],
+    });
+    assert.equal(verdicts.length, 1);
+    assert.equal(verdicts[0].confidence, 'high');
+    assert.equal(redactText('https://user:pass@example.com/x').includes('pass'), false);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
