@@ -91,9 +91,9 @@ test('collectReachabilityHints collects taint hints and safely skips broken/unsu
     ]);
 
     assert.equal(Array.isArray(hints), true);
-    assert.equal(hints.some((h) => h.file === 'src/routes/proxy.js' && h.flowCount > 0), true);
-    assert.equal(hints.some((h) => h.file === 'src/routes/broken.js'), false);
-    assert.equal(hints.some((h) => h.file === 'README.md'), false);
+    assert.equal(hints.some((h) => h.file.replace(/\\/g, '/') === 'src/routes/proxy.js' && h.flowCount > 0), true);
+    assert.equal(hints.some((h) => h.file.replace(/\\/g, '/') === 'src/routes/broken.js'), false);
+    assert.equal(hints.some((h) => h.file.replace(/\\/g, '/') === 'README.md'), false);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
