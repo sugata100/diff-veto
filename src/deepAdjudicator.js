@@ -179,6 +179,9 @@ export async function collectReachabilityHints(repoRoot, files = [], options = {
       const content = fs.readFileSync(full, 'utf8');
       const relPosix = String(rel).replace(/\\/g, '/');
       const result = await analyzeReachability({ filePath: relPosix, content });
+      if (!result?.supported && (process.env.DEBUG_REACHABILITY_HINTS || process.env.CI)) {
+        console.error('[collectReachabilityHints] unsupported:', relPosix, result?.reason ?? 'no-reason');
+      }
       const flows = Array.isArray(result?.paths)
         ? result.paths
         : Array.isArray(result?.flows)

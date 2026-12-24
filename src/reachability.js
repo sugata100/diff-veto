@@ -1,6 +1,9 @@
+import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
 import { normalizePath } from './glob.js';
 
 const require = createRequire(import.meta.url);
@@ -208,6 +211,12 @@ export function getReachabilityStats() {
   };
 }
 
+function logReachabilityDebug(detail) {
+  if (process.env.DEBUG_REACHABILITY_HINTS || process.env.CI) {
+    console.error('[reachability]', detail);
+  }
+}
+
 function resolveCoreWasmPath() {
   const directCandidates = [
     'web-tree-sitter/tree-sitter.wasm',
@@ -230,15 +239,55 @@ function resolveCoreWasmPath() {
   return null;
 }
 
+const GRAMMAR_RELATIVE_PATHS = Object.freeze({
+  javascript: Object.freeze([
+    ['tree-sitter-wasms', 'out', 'tree-sitter-javascript.wasm'],
+    ['tree-sitter-javascript', 'tree-sitter-javascript.wasm'],
+    ['@vscode/tree-sitter-wasm', 'wasm', 'tree-sitter-javascript.wasm'],
+  ]),
+  typescript: Object.freeze([
+    ['tree-sitter-wasms', 'out', 'tree-sitter-typescript.wasm'],
+    ['tree-sitter-typescript', 'tree-sitter-typescript.wasm'],
+    ['@vscode/tree-sitter-wasm', 'wasm', 'tree-sitter-typescript.wasm'],
+  ]),
+  tsx: Object.freeze([
+    ['tree-sitter-wasms', 'out', 'tree-sitter-tsx.wasm'],
+    ['tree-sitter-typescript', 'tree-sitter-tsx.wasm'],
+    ['@vscode/tree-sitter-wasm', 'wasm', 'tree-sitter-tsx.wasm'],
+  ]),
+});
+
 function resolveGrammarWasmPath(language) {
   const candidates = GRAMMAR_CANDIDATES[language] || [];
+  const tried = [...candidates];
   for (const specifier of candidates) {
     try {
-      return require.resolve(specifier);
+      const resolved = require.resolve(specifier);
+      if (existsSync(resolved)) return resolved;
     } catch {
       // Try next grammar candidate
     }
   }
+  const relPaths = GRAMMAR_RELATIVE_PATHS[language] || [];
+  for (const [pkgName, ...rest] of relPaths) {
+    let pkgDir = null;
+    try {
+      pkgDir = path.dirname(require.resolve(`${pkgName}/package.json`));
+    } catch {
+      pkgDir = null;
+    }
+    const dirs = [
+      ...(pkgDir ? [pkgDir] : []),
+      path.resolve(MODULE_DIR, '..', 'node_modules', ...pkgName.split('/')),
+      path.resolve(process.cwd(), 'node_modules', ...pkgName.split('/')),
+    ];
+    for (const dir of dirs) {
+      const candidate = path.join(dir, ...rest);
+      tried.push(candidate);
+      if (existsSync(candidate)) return candidate;
+    }
+  }
+  logReachabilityDebug(`grammar WASM not found for "${language}"; tried=${JSON.stringify(tried)}`);
   return null;
 }
 
