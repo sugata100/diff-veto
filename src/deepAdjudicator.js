@@ -177,7 +177,8 @@ export async function collectReachabilityHints(repoRoot, files = [], options = {
       const stat = fs.statSync(full);
       if (stat.size > maxBytes) continue;
       const content = fs.readFileSync(full, 'utf8');
-      const result = await analyzeReachability({ filePath: rel, content });
+      const relPosix = String(rel).replace(/\\/g, '/');
+      const result = await analyzeReachability({ filePath: relPosix, content });
       const flows = Array.isArray(result?.paths)
         ? result.paths
         : Array.isArray(result?.flows)
@@ -202,8 +203,10 @@ export async function collectReachabilityHints(repoRoot, files = [], options = {
           })),
         });
       }
-    } catch {
-      // ignore unsupported/unreadable/syntax-error files
+    } catch (err) {
+      if (process.env.DEBUG_REACHABILITY_HINTS || process.env.CI) {
+        console.error('[collectReachabilityHints]', String(rel).replace(/\\/g, '/'), err?.message || err);
+      }
     }
   }
 
