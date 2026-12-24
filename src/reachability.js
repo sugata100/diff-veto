@@ -1208,6 +1208,47 @@ function analyzeScope(filePath, scope) {
  *
  * @param {{ filePath: string, content?: string | null }} input
  */
+function analyzeFallbackReachability(filePath, content, language) {
+  const lines = String(content || '').split(/\r?\n/);
+  const sourcePattern = /\b((?:req|request|event|ctx\.request)\.(?:query|body|params|headers)|process\.argv|process\.env)\b/;
+  const sinkDefs = [
+    { ruleId: 'CMD_EXEC', pattern: /\b(exec|execSync|spawn|spawnSync)\s*\(/, sink: 'child_process' },
+    { ruleId: 'CODE_EVAL', pattern: /\b(eval|Function)\s*\(/, sink: 'dynamic-code' },
+    { ruleId: 'HTML_SINK', pattern: /(dangerouslySetInnerHTML|innerHTML\s*=)/, sink: 'dom-html' },
+  ];
+  const sanitizerPattern = /\b(Number|parseInt|encodeURIComponent|escapeHtml|sanitize\w*|validate\w*|zod|joi|ajv)\s*\(/;
+  const paths = [];
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    const windowText = lines.slice(Math.max(0, i - 4), i + 1).join('\n');
+    const sourceMatch = windowText.match(sourcePattern);
+    if (!sourceMatch) continue;
+
+    for (const def of sinkDefs) {
+      if (!def.pattern.test(line)) continue;
+      paths.push({
+        ruleId: def.ruleId,
+        impact: 'high',
+        severity: 'HIGH',
+        confidence: 'medium',
+        source: sourceMatch[1],
+        sink: def.sink,
+        line: i + 1,
+        sanitized: sanitizerPattern.test(windowText),
+      });
+    }
+  }
+
+  return {
+    supported: true,
+    backend: 'fallback-zero-dep',
+    language,
+    filePath: normalizePath(filePath),
+    paths,
+  };
+}
+
 export async function analyzeReachability({ filePath, content = '' } = {}) {
   const normalizedFilePath = normalizePath(filePath || '');
   const language = detectReachabilityLanguage(normalizedFilePath);
@@ -1232,11 +1273,23 @@ export async function analyzeReachability({ filePath, content = '' } = {}) {
 
   const parser = await getParser(language);
   if (!parser) {
+    const fallback = analyzeFallbackReachability(normalizedFilePath, content, language);
+    let highConfidence = 0;
+    let mediumConfidence = 0;
+    let sanitized = 0;
+    for (const item of fallback.paths) {
+      if (item.confidence === 'high') highConfidence += 1;
+      else if (item.confidence === 'medium') mediumConfidence += 1;
+      if (item.sanitized || item.sanitizerPresent) sanitized += 1;
+    }
     return {
-      supported: false,
-      language: null,
-      paths: [],
-      summary: { totalPaths: 0, highConfidence: 0, mediumConfidence: 0, sanitized: 0 },
+      ...fallback,
+      summary: {
+        totalPaths: fallback.paths.length,
+        highConfidence,
+        mediumConfidence,
+        sanitized,
+      },
     };
   }
   let tree = null;
