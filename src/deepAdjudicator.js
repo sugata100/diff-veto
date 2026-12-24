@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { analyzeReachability, detectReachabilityLanguage } from './reachability.js';
+import {analyzeReachability, detectReachabilityLanguage, analyzeFallbackReachability} from './reachability.js';
 
 const MAX_SNIPPET_CHARS = 1500;
 const MAX_CANDIDATES = 12;
@@ -178,7 +178,16 @@ export async function collectReachabilityHints(repoRoot, files = [], options = {
       if (stat.size > maxBytes) continue;
       const content = fs.readFileSync(full, 'utf8');
       const relPosix = String(rel).replace(/\\/g, '/');
-      const result = await analyzeReachability({ filePath: relPosix, content });
+      let result = await analyzeReachability({ filePath: relPosix, content });
+      if (!result?.supported && !content.includes('\u0000') && content.trim().length > 0) {
+        const lang = detectReachabilityLanguage(relPosix);
+        if (lang) {
+          const fallback = analyzeFallbackReachability(relPosix, content, lang);
+          if (Array.isArray(fallback?.paths) && fallback.paths.length > 0) {
+            result = fallback;
+          }
+        }
+      }
       if (!result?.supported && (process.env.DEBUG_REACHABILITY_HINTS || process.env.CI)) {
         console.error('[collectReachabilityHints] unsupported:', relPosix, result?.reason ?? 'no-reason');
       }

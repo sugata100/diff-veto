@@ -1208,7 +1208,7 @@ function analyzeScope(filePath, scope) {
  *
  * @param {{ filePath: string, content?: string | null }} input
  */
-function analyzeFallbackReachability(filePath, content, language) {
+export function analyzeFallbackReachability(filePath, content, language) {
   const lines = String(content || '').split(/\r?\n/);
   const sourcePattern = /\b((?:req|request|event|ctx\.request)\.(?:query|body|params|headers)|process\.argv|process\.env)\b/;
   const sinkDefs = [
@@ -1273,23 +1273,11 @@ export async function analyzeReachability({ filePath, content = '' } = {}) {
 
   const parser = await getParser(language);
   if (!parser) {
-    const fallback = analyzeFallbackReachability(normalizedFilePath, content, language);
-    let highConfidence = 0;
-    let mediumConfidence = 0;
-    let sanitized = 0;
-    for (const item of fallback.paths) {
-      if (item.confidence === 'high') highConfidence += 1;
-      else if (item.confidence === 'medium') mediumConfidence += 1;
-      if (item.sanitized || item.sanitizerPresent) sanitized += 1;
-    }
     return {
-      ...fallback,
-      summary: {
-        totalPaths: fallback.paths.length,
-        highConfidence,
-        mediumConfidence,
-        sanitized,
-      },
+      supported: false,
+      language: null,
+      paths: [],
+      summary: { totalPaths: 0, highConfidence: 0, mediumConfidence: 0, sanitized: 0 },
     };
   }
   let tree = null;
