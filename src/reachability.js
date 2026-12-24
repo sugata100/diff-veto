@@ -208,6 +208,28 @@ export function getReachabilityStats() {
   };
 }
 
+function resolveCoreWasmPath() {
+  const directCandidates = [
+    'web-tree-sitter/tree-sitter.wasm',
+    'web-tree-sitter/web-tree-sitter.wasm',
+  ];
+  for (const specifier of directCandidates) {
+    try {
+      return require.resolve(specifier);
+    } catch {}
+  }
+  const dirCandidates = [];
+  for (const spec of ['web-tree-sitter', 'web-tree-sitter/package.json']) {
+    try { dirCandidates.push(path.dirname(require.resolve(spec))); } catch {}
+  }
+  for (const baseDir of dirCandidates) {
+    for (const fileName of ['tree-sitter.wasm', 'web-tree-sitter.wasm']) {
+      try { return require.resolve(path.join(baseDir, fileName)); } catch {}
+    }
+  }
+  return null;
+}
+
 function resolveGrammarWasmPath(language) {
   const candidates = GRAMMAR_CANDIDATES[language] || [];
   for (const specifier of candidates) {
@@ -236,7 +258,18 @@ async function ensureParserInitialized() {
     return null;
   }
   if (!parserInitPromise) {
-    parserInitPromise = mod.Parser.init().catch(() => {
+    parserInitPromise = (async () => {
+      const coreWasmPath = resolveCoreWasmPath();
+      if (coreWasmPath) {
+        const coreBytes = Uint8Array.from(await readFile(coreWasmPath));
+        await mod.Parser.init({
+          wasmBinary: coreBytes,
+          locateFile: () => coreWasmPath,
+        });
+        return true;
+      }
+      return mod.Parser.init();
+    })().catch(() => {
       wasmUnavailable = true;
       return null;
     });
@@ -254,7 +287,7 @@ async function getLanguage(language) {
       if (!wasmPath) return null;
       const mod = await ensureParserInitialized();
       if (!mod) return null;
-      const wasmBytes = await readFile(wasmPath);
+      const wasmBytes = Uint8Array.from(await readFile(wasmPath));
       return mod.Language.load(wasmBytes);
     })().catch((err) => {
       languagePromises.delete(language);
