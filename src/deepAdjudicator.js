@@ -186,7 +186,7 @@ export async function collectReachabilityHints(repoRoot, files = [], options = {
       const relPosix = String(rel).replace(/\\/g, '/');
       let result = await analyzeReachability({ filePath: relPosix, content });
       if (result?.supported === false) {
-        result = analyzeFallbackReachability({ filePath: relPosix, content });
+        result = analyzeFallbackReachability(relPosix, content, detectReachabilityLanguage(rel));
       }
       if (!result?.supported && (process.env.DEBUG_REACHABILITY_HINTS || process.env.CI)) {
         console.error('[collectReachabilityHints] unsupported:', relPosix, result?.reason ?? 'no-reason');
