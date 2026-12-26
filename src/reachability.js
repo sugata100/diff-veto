@@ -1209,6 +1209,12 @@ function analyzeScope(filePath, scope) {
  * @param {{ filePath: string, content?: string | null }} input
  */
 export function analyzeFallbackReachability(filePath, content, language) {
+  if (filePath && typeof filePath === 'object' && !Array.isArray(filePath)) {
+    const opts = filePath;
+    filePath = opts.filePath;
+    content = opts.content;
+    language = opts.language;
+  }
   const lines = String(content || '').split(/\r?\n/);
   const sourcePattern = /\b((?:req|request|event|ctx\.request)\.(?:query|body|params|headers)|process\.argv|process\.env)\b/;
   const sinkDefs = [
