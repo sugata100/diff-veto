@@ -473,22 +473,24 @@ function splitTextLines(content) {
 }
 
 function sanitizeReachabilityPath(entry) {
+  const safeEntry = entry && typeof entry === 'object' ? entry : {};
+  const trace = Array.isArray(safeEntry.trace) ? safeEntry.trace : [];
   return {
-    ...entry,
-    message: redactSecrets(entry.message),
+    ...safeEntry,
+    message: redactSecrets(safeEntry.message ?? ''),
     source: {
-      ...entry.source,
-      expression: redactSecrets(entry.source.expression),
+      ...(safeEntry.source ?? {}),
+      expression: redactSecrets(safeEntry.source?.expression ?? ''),
     },
     sink: {
-      ...entry.sink,
-      callee: redactSecrets(entry.sink.callee),
+      ...(safeEntry.sink ?? {}),
+      callee: redactSecrets(safeEntry.sink?.callee ?? ''),
     },
-    trace: entry.trace.map((step) => ({
-      ...step,
-      detail: redactSecrets(step.detail),
+    trace: trace.map((step) => ({
+      ...(step ?? {}),
+      detail: redactSecrets(step?.detail ?? ''),
     })),
-    regressionTestStub: redactSecrets(entry.regressionTestStub),
+    regressionTestStub: redactSecrets(safeEntry.regressionTestStub ?? ''),
   };
 }
 
