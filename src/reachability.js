@@ -1208,7 +1208,7 @@ function analyzeScope(filePath, scope) {
  *
  * @param {{ filePath: string, content?: string | null }} input
  */
-function analyzeFallbackReachability(filePath, content, language) {
+export function analyzeFallbackReachability(filePath, content, language) {
   const lines = String(content || '').split(/\r?\n/);
   const sourcePattern = /\b((?:req|request|event|ctx\.request)\.(?:query|body|params|headers)|process\.argv|process\.env)\b/;
   const sinkDefs = [
@@ -1340,3 +1340,255 @@ export async function analyzeReachability({ filePath, content = '' } = {}) {
     }
   }
 }
+
+const EMPTY_REACHABILITY_SUMMARY = Object.freeze({
+  totalPaths: 0,
+  highConfidence: 0,
+  mediumConfidence: 0,
+  sanitized: 0,
+});
+
+function emptyUnsupportedResult() {
+  return {
+    supported: false,
+    language: null,
+    paths: [],
+    summary: { ...EMPTY_REACHABILITY_SUMMARY },
+  };
+}
+
+/**
+ * Strip comments while preserving newlines and blanking string/template contents
+ * check delimiter balance so broken/truncated syntax-error stubs are skipped safely.
+ *
+ * @param {string} source
+ * @returns {{ balanced: boolean, codeWithoutComments: string }}
+ */
+function scanBalancedSource(source) {
+  const stack = [];
+  const matchClose = { ')': '(', '}': '{', ']': '[' };
+  const chars = [];
+  let inLineComment = false;
+  let inBlockComment = false;
+  let inSingle = false;
+  let inDouble = false;
+  let inTemplate = false;
+  let templateExprDepth = [];
+  let escaped = false;
+
+  for (let i = 0; i < source.length; i += 1) {
+    const ch = source[i];
+    const next = source[i + 1];
+
+    if (inLineComment) {
+      if (ch === '\n') {
+        inLineComment = false;
+        chars.push('\n');
+      } else {
+        chars.push(' ');
+      }
+      continue;
+    }
+
+    if (inBlockComment) {
+      if (ch === '*' && next === '/') {
+        inBlockComment = false;
+        chars.push(' ', ' ');
+        i += 1;
+      } else {
+        chars.push(ch === '\n' ? '\n' : ' ');
+      }
+      continue;
+    }
+
+    if (inSingle) {
+      chars.push(ch);
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === "'") {
+        inSingle = false;
+      } else if (ch === '\n') {
+        return { balanced: false, codeWithoutComments: '' };
+      }
+      continue;
+    }
+
+    if (inDouble) {
+      chars.push(ch);
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        inDouble = false;
+      } else if (ch === '\n') {
+        return { balanced: false, codeWithoutComments: '' };
+      }
+      continue;
+    }
+
+    if (inTemplate) {
+      chars.push(ch);
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '`') {
+        inTemplate = false;
+      } else if (ch === '$' && next === '{') {
+        templateExprDepth.push(stack.length);
+        stack.push('{');
+        inTemplate = false;
+        chars.push('{');
+        i += 1;
+      }
+      continue;
+    }
+
+    if (ch === '/' && next === '/') {
+      inLineComment = true;
+      chars.push(' ', ' ');
+      i += 1;
+      continue;
+    }
+
+    if (ch === '/' && next === '*') {
+      inBlockComment = true;
+      chars.push(' ', ' ');
+      i += 1;
+      continue;
+    }
+
+    if (ch === "'") {
+      inSingle = true;
+      chars.push(ch);
+      continue;
+    }
+
+    if (ch === '"') {
+      inDouble = true;
+      chars.push(ch);
+      continue;
+    }
+
+    if (ch === '`') {
+      inTemplate = true;
+      chars.push(ch);
+      continue;
+    }
+
+    if (ch === '(' || ch === '{' || ch === '[') {
+      stack.push(ch);
+      chars.push(ch);
+      continue;
+    }
+
+    if (ch === ')' || ch === '}' || ch === ']') {
+      if (stack.length === 0 || stack[stack.length - 1] !== matchClose[ch]) {
+        return { balanced: false, codeWithoutComments: '' };
+      }
+      stack.pop();
+      chars.push(ch);
+      if (
+        ch === '}' &&
+        templateExprDepth.length > 0 &&
+        stack.length === templateExprDepth[templateExprDepth.length - 1]
+      ) {
+        templateExprDepth.pop();
+        inTemplate = true;
+      }
+      continue;
+    }
+
+    chars.push(ch);
+  }
+
+  const balanced =
+    !inBlockComment &&
+    !inSingle &&
+    !inDouble &&
+    !inTemplate &&
+    templateExprDepth.length === 0 &&
+    stack.length === 0;
+
+  return {
+    balanced,
+    codeWithoutComments: balanced ? chars.join('') : '',
+  };
+}
+
+const FALLBACK_SOURCE_PATTERNS = Object.freeze([
+  { kind: 'http', regex: /\b(?:req|request|event)\.(?:body|query|params|headers|cookies|url|rawBody|files)\b/ },
+  { kind: 'http', regex: /\bctx\.request\.(?:body|query|params|headers|cookies)\b/ },
+  { kind: 'http', regex: /\b(?:req|request)\.(?:json|text|formData)\s*\(|\bsearchParams\.get\s*\(/ },
+  { kind: 'cli', regex: /\bprocess\.argv\b/ },
+  { kind: 'env', regex: /\bprocess\.env\b/ },
+  { kind: 'file-json', regex: /\b(?:fs\.(?:promises\.)?)?readFile(?:Sync)?\s*\(/ },
+]);
+
+const FALLBACK_SINK_PATTERNS = Object.freeze([
+  {
+    kind: 'command-exec',
+    regex: /\b(?:child_process\.|cp\.)?(?:exec|execSync)\s*\(([^;]{1,240})\)/g,
+    callee: (m) => m[0].slice(0, m[0].indexOf('(')).trim(),
+  },
+  {
+    kind: 'command-exec',
+    regex: /\b(?:child_process\.|cp\.)?(?:spawn|spawnSync|execFile|execFileSync)\s*\(([^;]{1,240}\bshell\s*:\s*true[^;]{0,120})\)/g,
+    callee: (m) => `${m[0].slice(0, m[0].indexOf('(')).trim()} (shell: true)`,
+  },
+  {
+    kind: 'fs-write',
+    regex: /\b(?:fs\.(?:promises\.)?|fsp\.)?(?:writeFile|writeFileSync|appendFile|appendFileSync|createWriteStream|unlink|unlinkSync|rm|rmSync|rename|renameSync)\s*\(([^;]{1,240})\)/g,
+    callee: (m) => m[0].slice(0, m[0].indexOf('(')).trim(),
+  },
+  {
+    kind: 'dynamic-eval',
+    regex: /\b(?:eval|new\s+Function)\s*\(([^;]{1,240})\)/g,
+    callee: (m) => m[0].slice(0, m[0].indexOf('(')).trim(),
+  },
+  {
+    kind: 'sql-query',
+    regex: /\b[A-Za-z_$][\w$]*\.(query|execute|raw|unsafe|\$queryRawUnsafe|\$executeRawUnsafe)\s*\(([^;]{1,240})\)/g,
+    callee: (m) => m[0].slice(0, m[0].indexOf('(')).trim(),
+    isSql: true,
+  },
+  {
+    kind: 'html-render',
+    regex: /\b[A-Za-z_$][\w$]*\.(?:innerHTML|outerHTML)\s*=\s*([^;\n]{1,240})|\bdocument\.(?:write|writeln)\s*\(([^;]{1,240})\)|\bdangerouslySetInnerHTML\s*=\s*\{([^}]{1,240})\}/g,
+    callee: (m) => {
+      if (m[0].includes('dangerouslySetInnerHTML')) return 'dangerouslySetInnerHTML';
+      const eqIdx = m[0].indexOf('=');
+      const parenIdx = m[0].indexOf('(');
+      const end = eqIdx !== -1 ? eqIdx : parenIdx;
+      return end !== -1 ? m[0].slice(0, end).trim() : m[0].trim();
+    },
+  },
+]);
+
+const FALLBACK_SANITIZER_RE =
+  /\b(?:DOMPurify\.sanitize|sanitize[A-Za-z0-9_]*|escape[A-Za-z0-9_]*|path\.basename|encodeURIComponent|encodeURI|Number\.isInteger|parseInt|parseFloat|[A-Za-z_$][\w$]*\.(?:safeParse|includes|has|validate))\s*\(/g;
+
+const FALLBACK_FUNC_DECL_RE =
+  /\b(?:export\s+(?:default\s+)?)?(?:async\s+)?function\s+([A-Za-z_$][\w$]*)\s*\(|\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>/;
+
+function findFallbackSource(expr) {
+  for (const item of FALLBACK_SOURCE_PATTERNS) {
+    const match = item.regex.exec(expr);
+    if (match) {
+      return { kind: item.kind, expression: match[0] };
+    }
+  }
+  return null;
+}
+
+/**
+ * Zero-dependency fallback reachability analyzer used ONLY by `collectReachabilityHints()`
+ * when `web-tree-sitter` / WASM grammars are unavailable.
+ * Never modifies `analyzeReachability()`'s `!parser` contract and safely skips
+ * empty, binary, unsupported, and syntactically unbalanced/broken files.
+ *
+ * @param {{ filePath: string, content?: string | null }} input
+ */
